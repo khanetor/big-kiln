@@ -332,7 +332,7 @@ pub const Hud = struct {
             "Blizzards are coming. Survive the last one to win.",
         }, 0..) |tip, i| h.text(tip, x, y - 78 + @as(f32, @floatFromInt(i)) * 33, 21, art.snow, .center);
         if (!end) h.text("WASD move     Wheel zoom     P pause     M sound     F fullscreen", x, y + 72, 17, quiet, .center);
-        h.text(if (mode == .intro) "ENTER to start" else if (mode == .pause) "ENTER to resume" else if (won) "ENTER to keep going     R for a new map" else "ENTER to choose a new map", x, y + 122, 27, art.teal, .center);
+        h.text(if (mode == .intro) "ENTER to start" else if (mode == .pause) "ENTER to resume     Q to quit" else if (won) "ENTER to keep going     R for a new map" else "ENTER to choose a new map", x, y + 122, 27, art.teal, .center);
     }
 
     fn width(h: Hud, str: [:0]const u8, size: f32) f32 {

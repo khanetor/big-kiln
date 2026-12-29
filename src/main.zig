@@ -50,7 +50,9 @@ pub fn main() !void {
             .play => if (cancel or rl.isKeyPressed(.f1) or !rl.isWindowFocused()) {
                 mode = .pause;
             },
-            .pause => if (enter or cancel or rl.isKeyPressed(.f1)) {
+            .pause => if (rl.isKeyPressed(.q)) {
+                break;
+            } else if (enter or cancel or rl.isKeyPressed(.f1)) {
                 mode = .play;
             },
             .end => if (enter and world.phase == .won) {

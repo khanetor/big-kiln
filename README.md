@@ -51,6 +51,7 @@ git push origin main v0.2.0
 | Mouse wheel | Zoom |
 | 1 / 2 | Answer the village council |
 | P or Esc | Pause |
+| Q | Quit, while paused |
 | M | Sound on or off |
 | F | Fullscreen |
 
