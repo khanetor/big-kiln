@@ -1,7 +1,7 @@
 .{
-    .name = .whiteout_survival,
-    .version = "0.0.0",
-    .fingerprint = 0x1675fbfb06ef682f,
+    .name = .big_kiln,
+    .version = "0.1.2",
+    .fingerprint = 0x8e13fe3827268495,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .raylib_zig = .{

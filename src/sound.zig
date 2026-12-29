@@ -1,7 +1,7 @@
 //! Every sound is synthesised at startup, so the game ships no audio files.
 const std = @import("std");
 const rl = @import("raylib");
-const game = @import("whiteout_survival");
+const game = @import("big_kiln");
 
 const rate = 22050;
 const tau = std.math.tau;

@@ -1,6 +1,6 @@
 const std = @import("std");
 const rl = @import("raylib");
-const game = @import("whiteout_survival");
+const game = @import("big_kiln");
 const art = @import("scene.zig");
 const V = rl.Vector2;
 const C = rl.Color;

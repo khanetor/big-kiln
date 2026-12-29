@@ -6,13 +6,13 @@ Written in [Zig](https://ziglang.org) with [raylib](https://www.raylib.com), thr
 
 ## Download
 
-Get the latest version from [Releases](https://github.com/khanetor/whiteout-survival/releases/latest):
+Get the latest version from [Releases](https://github.com/khanetor/big-kiln/releases/latest):
 
 | System | File | Needs |
 |--------|------|-------|
-| Windows | [big-kiln-windows-x86_64.zip](https://github.com/khanetor/whiteout-survival/releases/latest/download/big-kiln-windows-x86_64.zip) | 64-bit Intel or AMD |
-| macOS | [big-kiln-macos-universal.zip](https://github.com/khanetor/whiteout-survival/releases/latest/download/big-kiln-macos-universal.zip) | macOS 13 or later, Apple silicon or Intel |
-| Linux | [big-kiln-linux-x86_64.AppImage](https://github.com/khanetor/whiteout-survival/releases/latest/download/big-kiln-linux-x86_64.AppImage) | 64-bit Intel or AMD, glibc 2.36 or later (Debian 12, Ubuntu 24.04), and FUSE |
+| Windows | [big-kiln-windows-x86_64.zip](https://github.com/khanetor/big-kiln/releases/latest/download/big-kiln-windows-x86_64.zip) | 64-bit Intel or AMD |
+| macOS | [big-kiln-macos-universal.zip](https://github.com/khanetor/big-kiln/releases/latest/download/big-kiln-macos-universal.zip) | macOS 13 or later, Apple silicon or Intel |
+| Linux | [big-kiln-linux-x86_64.AppImage](https://github.com/khanetor/big-kiln/releases/latest/download/big-kiln-linux-x86_64.AppImage) | 64-bit Intel or AMD, glibc 2.36 or later (Debian 12, Ubuntu 24.04), and FUSE |
 
 - **Windows:** Right-click the ZIP and select **Extract All**, then double-click `Big Kiln.exe`. If SmartScreen warns about the unsigned app, select **More info → Run anyway**.
 - **macOS:** Unzip the download and drag **Big Kiln** to **Applications**. Double-click it. If macOS blocks the unnotarized app, go to **System Settings → Privacy & Security**, scroll down to **Open Anyway**, and confirm.
@@ -23,8 +23,8 @@ Get the latest version from [Releases](https://github.com/khanetor/whiteout-surv
 You need Zig 0.17.1. The first build downloads raylib. On Debian or Ubuntu, first install `libgl-dev libx11-dev libxcursor-dev libxi-dev libxinerama-dev libxrandr-dev`.
 
 ```sh
-git clone https://github.com/khanetor/whiteout-survival.git
-cd whiteout-survival
+git clone https://github.com/khanetor/big-kiln.git
+cd big-kiln
 zig build run
 ```
 
@@ -34,11 +34,11 @@ For an optimised build, which ends up at `zig-out/bin/big-kiln`:
 zig build -Doptimize=fast
 ```
 
-GitHub Actions tests and builds every push to `main` on all three systems. To publish a release, push a version tag:
+GitHub Actions tests and builds every push to `main` on all three systems. To publish a release, update `.version` in `build.zig.zon`, commit it, then push `main` and the matching version tag:
 
 ```sh
 git tag v0.2.0
-git push origin v0.2.0
+git push origin main v0.2.0
 ```
 
 ## Controls
