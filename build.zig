@@ -28,6 +28,13 @@ pub fn build(b: *std.Build) void {
     exe.root_module.addImport("raylib", raylib_dep.module("raylib"));
     exe.root_module.linkLibrary(raylib_dep.artifact("raylib"));
 
+    // Zig finds Apple's frameworks by itself only when building for this very machine.
+    if (target.result.os.tag == .macos and !target.query.isNative()) {
+        const apple = raylib_dep.builder.dependency("raylib", .{}).builder.dependency("xcode_frameworks", .{});
+        exe.root_module.addSystemFrameworkPath(apple.path("Frameworks"));
+        exe.root_module.addLibraryPath(apple.path("lib"));
+    }
+
     b.installArtifact(exe);
 
     const run_step = b.step("run", "Run the app");

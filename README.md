@@ -4,9 +4,24 @@ A small 3D survival game about keeping a village alive in the snow. Feed the kil
 
 Written in [Zig](https://ziglang.org) with [raylib](https://www.raylib.com), through [raylib-zig](https://github.com/raylib-zig/raylib-zig). All sounds and music are synthesised at startup, so there are no audio files.
 
+## Download
+
+Get the latest version from [Releases](https://github.com/khanetor/whiteout-survival/releases/latest):
+
+| System | File | Needs |
+|--------|------|-------|
+| Windows | [cinderwick-windows-x86_64.zip](https://github.com/khanetor/whiteout-survival/releases/latest/download/cinderwick-windows-x86_64.zip) | 64-bit Intel or AMD |
+| macOS | [cinderwick-macos-universal.zip](https://github.com/khanetor/whiteout-survival/releases/latest/download/cinderwick-macos-universal.zip) | macOS 13 or later, Apple silicon or Intel |
+| Linux | [cinderwick-linux-x86_64.tar.gz](https://github.com/khanetor/whiteout-survival/releases/latest/download/cinderwick-linux-x86_64.tar.gz) | 64-bit Intel or AMD, glibc 2.36 or later (Debian 12, Ubuntu 24.04) |
+
+Unpack it and run `cinderwick`. The downloads are not signed, so your system may warn you the first time:
+
+- **Windows:** choose **More info**, then **Run anyway**.
+- **macOS:** in Terminal, go to the unpacked folder and run `xattr -d com.apple.quarantine cinderwick`, then `./cinderwick`.
+
 ## Build and run
 
-You need Zig 0.17.1. The first build downloads raylib.
+You need Zig 0.17.1. The first build downloads raylib. On Debian or Ubuntu, first install `libgl-dev libx11-dev libxcursor-dev libxi-dev libxinerama-dev libxrandr-dev`.
 
 ```sh
 git clone https://github.com/khanetor/whiteout-survival.git
@@ -20,7 +35,12 @@ For an optimised build, which ends up at `zig-out/bin/cinderwick`:
 zig build -Doptimize=fast
 ```
 
-Build verified on macOS.
+GitHub Actions tests and builds every push to `main` on all three systems. To publish a release, push a version tag:
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
 
 ## Controls
 
