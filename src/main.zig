@@ -16,6 +16,8 @@ pub fn main() !void {
 
     var art = try scene.Scene.init();
     defer art.deinit();
+    const overlay = try hud.Hud.init();
+    defer overlay.deinit();
     var sounds: sound.Sounds = .init();
     defer sounds.deinit();
     var world = newWorld();
@@ -40,7 +42,10 @@ pub fn main() !void {
             .pause => if (enter or cancel or rl.isKeyPressed(.f1)) {
                 mode = .play;
             },
-            .end => if (rl.isKeyPressed(.r) or enter) {
+            .end => if (enter and world.phase == .won) {
+                world.phase = .playing;
+                mode = .play;
+            } else if (enter or rl.isKeyPressed(.r)) {
                 world = newWorld();
                 tick = 0;
                 camera_pos = world.player.pos;
@@ -56,10 +61,9 @@ pub fn main() !void {
             zoom = std.math.clamp(zoom - rl.getMouseWheelMove() * 2, 24, 46);
         }
         sounds.update(&world);
-        const focus = camera_pos.add(.{ .y = -2 });
         const camera: rl.Camera3D = .{
-            .position = scene.v3(focus.add(.{ .y = 23 }), 29),
-            .target = scene.v3(focus, 0),
+            .position = scene.v3(camera_pos.add(toward_camera.mul(23)), 29),
+            .target = scene.v3(camera_pos, 0.8),
             .up = .{ .x = 0, .y = 1, .z = 0 },
             .fovy = zoom,
             .projection = .orthographic,
@@ -68,9 +72,11 @@ pub fn main() !void {
         defer rl.endDrawing();
         rl.clearBackground(scene.ink);
         art.draw(&world, camera, time);
-        hud.draw(&world, camera, mode, time);
+        overlay.draw(&world, camera, mode, time);
     }
 }
+
+const toward_camera: game.Vec2 = .{ .x = @sin(scene.view_yaw), .y = @cos(scene.view_yaw) };
 
 fn newWorld() game.World {
     // Raylib overflows on the full i32 range.
@@ -80,7 +86,9 @@ fn newWorld() game.World {
 fn movement() game.Vec2 {
     const x = axis(.d, .right) - axis(.a, .left);
     const y = axis(.s, .down) - axis(.w, .up);
-    return .{ .x = x, .y = y };
+    // Up on the keyboard is up on the screen, whatever way the camera faces.
+    const right: game.Vec2 = .{ .x = toward_camera.y, .y = -toward_camera.x };
+    return right.mul(x).add(toward_camera.mul(y));
 }
 
 fn axis(a: rl.KeyboardKey, b: rl.KeyboardKey) f32 {
@@ -89,4 +97,5 @@ fn axis(a: rl.KeyboardKey, b: rl.KeyboardKey) f32 {
 
 test {
     _ = sound;
+    _ = scene;
 }

@@ -5,18 +5,29 @@ const V = game.Vec2;
 const M = rl.Matrix;
 const C = rl.Color;
 
-pub const ink = rgb(15, 30, 47);
-pub const snow = rgb(220, 237, 242);
-pub const amber = rgb(255, 190, 102);
-pub const teal = rgb(99, 220, 212);
-pub const ice = rgb(144, 216, 249);
-const wood = rgb(130, 79, 53);
-const pine = rgb(40, 88, 93);
-const slate = rgb(105, 132, 152);
-const clay = rgb(196, 112, 78);
-const copper = rgb(176, 98, 58);
-const wax = rgb(250, 232, 205);
-const ember = rgb(248, 108, 52);
+pub const ink = rgb(27, 31, 54);
+pub const snow = rgb(240, 248, 255);
+pub const amber = rgb(255, 196, 72);
+pub const teal = rgb(54, 205, 190);
+pub const ice = rgb(120, 208, 255);
+const ember = rgb(255, 106, 44);
+const wood = rgb(176, 108, 58);
+const dark_wood = rgb(122, 72, 44);
+const pale_wood = rgb(238, 190, 122);
+const stone = rgb(150, 162, 184);
+const dark_stone = rgb(104, 114, 140);
+const plaster = rgb(250, 228, 186);
+const roof_red = rgb(228, 88, 60);
+const leaf = rgb(76, 172, 66);
+const frost_pine = rgb(44, 130, 122);
+const clay = rgb(222, 122, 72);
+const copper = rgb(196, 108, 56);
+const wax = rgb(255, 232, 200);
+const gold = rgb(255, 208, 60);
+
+/// Angle the camera looks from, so two sides of every building show.
+pub const view_yaw: f32 = 0.62;
+const outline_width: f32 = 0.055;
 
 pub fn rgb(r: u8, g: u8, b: u8) C {
     return .{ .r = r, .g = g, .b = b, .a = 255 };
@@ -26,330 +37,615 @@ pub fn v3(p: V, y: f32) rl.Vector3 {
     return .{ .x = p.x, .y = y, .z = p.y };
 }
 
+/// Hats show at a glance what everyone is doing; the HUD uses the same colours.
+pub fn jobColor(job: game.Job) C {
+    return switch (job) {
+        .rest => copper,
+        .chop => rgb(98, 200, 84),
+        .mine => rgb(112, 150, 236),
+        .stoke => rgb(255, 104, 72),
+        .build => gold,
+    };
+}
+
+const Model = enum { box, ball, cone, tube, plane };
+const Look = enum(u8) { outlined, bare, glow, ground, outline, flat };
+
 pub const Scene = struct {
-    box_mesh: rl.Mesh,
-    gem_mesh: rl.Mesh,
-    cone_mesh: rl.Mesh,
+    models: std.EnumArray(Model, rl.Mesh),
     material: rl.Material,
-    dark: f32 = 0,
+    dark_loc: i32,
+    heat_loc: i32,
     focus: V = .{},
+    reach: V = .{},
     time: f32 = 0,
 
     pub fn init() !Scene {
         var mat = try rl.loadMaterialDefault();
         errdefer rl.unloadMaterial(mat);
         mat.shader = try rl.loadShaderFromMemory(vertex, fragment);
+        mat.shader.locs[@backingInt(rl.ShaderLocationIndex.color_specular)] = rl.getShaderLocation(mat.shader, "style");
         return .{
-            .box_mesh = rl.genMeshCube(1, 1, 1),
-            .gem_mesh = rl.genMeshSphere(0.5, 4, 7),
-            .cone_mesh = rl.genMeshCone(0.5, 1, 8),
+            .models = .init(.{
+                .box = rl.genMeshCube(1, 1, 1),
+                .ball = rl.genMeshSphere(0.5, 10, 14),
+                .cone = rl.genMeshCone(0.5, 1, 14),
+                .tube = rl.genMeshCylinder(0.5, 1, 14),
+                .plane = rl.genMeshPlane(1, 1, 1, 1),
+            }),
             .material = mat,
+            .dark_loc = rl.getShaderLocation(mat.shader, "dark"),
+            .heat_loc = rl.getShaderLocation(mat.shader, "heat"),
         };
     }
 
     pub fn deinit(s: *Scene) void {
-        rl.unloadMesh(s.box_mesh);
-        rl.unloadMesh(s.gem_mesh);
-        rl.unloadMesh(s.cone_mesh);
+        for (s.models.values) |m| rl.unloadMesh(m);
         // Raylib unloads a material's custom shader with the material.
         rl.unloadMaterial(s.material);
     }
 
-    fn tint(s: *const Scene, c: C) C {
-        // Firelight is its own light source, so night must not dim it.
-        if (std.meta.eql(c, amber) or std.meta.eql(c, ember)) return c;
-        return rl.colorLerp(c, rgb(c.r / 3, c.g / 2, @intCast(@as(u16, c.b) * 3 / 4)), s.dark * 0.73);
+    fn submit(s: *Scene, model: Model, dims: [3]f32, local: M, color: C, look: Look) void {
+        const base: f32 = switch (model) {
+            .box, .ball, .plane => 0,
+            .cone => if (look == .outline) -outline_width else 0,
+            .tube => -dims[1] / 2,
+        };
+        s.material.maps[@backingInt(rl.MaterialMapIndex.albedo)].color = color;
+        s.material.maps[@backingInt(rl.MaterialMapIndex.metalness)].color = rgb(@backingInt(look), 0, 0);
+        rl.drawMesh(s.models.get(model), s.material, M.scale(dims[0], dims[1], dims[2]).multiply(M.translate(0, base, 0)).multiply(local));
     }
 
-    fn mesh(s: *Scene, model: rl.Mesh, pos: rl.Vector3, dims: rl.Vector3, rot: rl.Vector3, color: C) void {
-        // drawMesh skips the batch, so flush the ground first or see-through meshes blend with nothing.
-        if (color.a < 255) rl.gl.rlDrawRenderBatchActive();
-        const transform = M.scale(dims.x, dims.y, dims.z).multiply(M.rotateXYZ(rot)).multiply(M.translate(pos.x, pos.y, pos.z));
-        s.material.maps[0].color = color;
-        rl.drawMesh(model, s.material, transform);
+    fn full(s: *Scene, root: M, model: Model, at: [3]f32, rot: [3]f32, dims: [3]f32, color: C, look: Look) void {
+        const local = M.rotateXYZ(.{ .x = rot[0], .y = rot[1], .z = rot[2] }).multiply(M.translate(at[0], at[1], at[2])).multiply(root);
+        if (look == .outlined) {
+            const w = outline_width * 2;
+            // Drawing a slightly larger back side first leaves a cartoon outline around the part.
+            rl.gl.rlSetCullFace(@backingInt(rl.gl.rlCullMode.rl_cull_face_front));
+            s.submit(model, .{ dims[0] + w, dims[1] + w * @as(f32, if (model == .cone) 1.6 else 1), dims[2] + w }, local, color, .outline);
+            rl.gl.rlSetCullFace(@backingInt(rl.gl.rlCullMode.rl_cull_face_back));
+        }
+        s.submit(model, dims, local, color, look);
     }
 
-    fn box(s: *Scene, p: V, h: f32, x: f32, y: f32, z: f32, yaw: f32, c: C) void {
-        s.mesh(s.box_mesh, v3(p, h), .{ .x = x, .y = y, .z = z }, .{ .x = 0, .y = yaw, .z = 0 }, s.tint(c));
+    fn part(s: *Scene, root: M, model: Model, at: [3]f32, dims: [3]f32, color: C) void {
+        s.full(root, model, at, .{ 0, 0, 0 }, dims, color, .outlined);
     }
 
-    fn gem(s: *Scene, p: V, h: f32, x: f32, y: f32, z: f32, c: C) void {
-        s.mesh(s.gem_mesh, v3(p, h), .{ .x = x, .y = y, .z = z }, .{ .x = 0, .y = 0.22, .z = 0 }, c);
+    fn bare(s: *Scene, root: M, model: Model, at: [3]f32, dims: [3]f32, color: C) void {
+        s.full(root, model, at, .{ 0, 0, 0 }, dims, color, .bare);
     }
 
-    fn cone(s: *Scene, p: V, h: f32, width: f32, height: f32, c: C) void {
-        s.mesh(s.cone_mesh, v3(p, h), .{ .x = width, .y = height, .z = width }, .{ .x = 0, .y = 0, .z = 0 }, s.tint(c));
+    fn glow(s: *Scene, root: M, model: Model, at: [3]f32, dims: [3]f32, color: C) void {
+        s.full(root, model, at, .{ 0, 0, 0 }, dims, color, .glow);
+    }
+
+    fn shadow(s: *Scene, p: V, radius: f32) void {
+        s.full(place(p.add(.{ .x = 0.25, .y = 0.1 }), 0), .tube, .{ 0, 0.02, 0 }, .{ 0, 0, 0 }, .{ radius * 2, 0.02, radius * 2 }, rl.fade(ink, 0.26), .flat);
     }
 
     pub fn draw(s: *Scene, w: *const game.World, cam: rl.Camera3D, time: f32) void {
-        s.dark = w.darkness();
+        const aspect = @as(f32, @floatFromInt(rl.getScreenWidth())) / @as(f32, @floatFromInt(rl.getScreenHeight()));
         s.focus = .{ .x = cam.target.x, .y = cam.target.z };
+        s.reach = .{ .x = cam.fovy * aspect / 2 + 3, .y = cam.fovy * 0.64 + 5 };
         s.time = time;
+        s.light(w);
+
         rl.beginMode3D(cam);
         defer rl.endMode3D();
-        s.ground(w);
+        s.full(M.identity(), .plane, .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 260, 1, 260 }, snow, .ground);
+        s.meadow(w);
+        s.cliffs();
         for (w.nodes) |n| {
-            if (s.visible(n.pos)) s.node(n);
+            if (s.visible(n.pos)) s.node(n, w.isWarm(n.pos));
         }
         for (w.pads) |p| {
-            if (w.padVisible(p) and s.visible(p.pos)) s.pad(p);
+            if (w.padVisible(p) and s.visible(p.pos)) s.pad(p, w.isWarm(p.pos));
         }
         s.depot(w);
-        s.kiln(w);
         for (w.folk) |f| {
             if (s.visible(f.pos)) s.folk(f);
         }
         const p = &w.player;
-        shadow(p.pos, 0.8, s.tint(slate));
-        s.person(p.pos, p.yaw, p.walk, p.swing, p.working, rgb(226, 172, 58), teal, true, p.load[0..p.count]);
+        s.full(place(p.pos, 0), .tube, .{ 0, 0.03, 0 }, .{ 0, 0, 0 }, .{ 2, 0.02, 2 }, rl.fade(teal, 0.5), .flat);
+        s.person(.{
+            .pos = p.pos,
+            .yaw = p.yaw,
+            .walk = p.walk,
+            .swing = if (p.working) p.swing else null,
+            .tool = if (w.nearestNode(p.pos, null, 3)) |n| w.nodes[n].kind else .wood,
+            .coat = gold,
+            .hat = copper,
+            .load = p.load[0..p.count],
+            .size = 1.15,
+        });
+        for (w.nodes) |n| {
+            if (s.visible(n.pos)) s.flash(n);
+        }
+        // Last, because smoke is see-through.
+        s.kiln(w);
         for (w.flights) |f| {
             if (f.t >= 1 or !s.visible(f.from)) continue;
-            const p0 = f.from.add(f.to.sub(f.from).mul(f.t));
-            const h = f.from_h + (f.to_h - f.from_h) * f.t + @sin(f.t * std.math.pi) * 2.3;
-            s.item(f.kind, p0, h, 0.75, f.t * 5);
+            const at = f.from.add(f.to.sub(f.from).mul(f.t));
+            const h = f.from_h + (f.to_h - f.from_h) * f.t + @sin(f.t * std.math.pi) * 2.4;
+            s.item(place(at, f.t * 7), f.kind, .{ 0, h, 0 }, 1);
         }
+    }
+
+    fn light(s: *Scene, w: *const game.World) void {
+        var heat: [4]rl.Vector3 = @splat(.{ .x = 0, .y = 0, .z = 0 });
+        heat[0].z = w.kilnRadius();
+        var n: usize = 1;
+        for (w.pads) |p| {
+            if (p.kind != .lantern) continue;
+            if (p.built()) heat[n] = .{ .x = p.pos.x, .y = p.pos.y, .z = game.World.lantern_radius };
+            n += 1;
+        }
+        const dark = w.darkness();
+        rl.setShaderValue(s.material.shader, s.dark_loc, &dark, .float);
+        rl.setShaderValueV(s.material.shader, s.heat_loc, &heat, .vec3, heat.len);
     }
 
     fn visible(s: *const Scene, p: V) bool {
-        return @abs(p.x - s.focus.x) < 46 and @abs(p.y - s.focus.y) < 47;
+        const d = p.sub(s.focus);
+        const across = d.x * @cos(view_yaw) - d.y * @sin(view_yaw);
+        const along = d.x * @sin(view_yaw) + d.y * @cos(view_yaw);
+        return @abs(across) < s.reach.x and @abs(along) < s.reach.y;
     }
 
-    fn ground(s: *Scene, w: *const game.World) void {
-        rl.drawPlane(.{ .x = 0, .y = -0.09, .z = 0 }, .{ .x = 230, .y = 230 }, s.tint(rgb(169, 201, 218)));
-        disk(.{}, 0, game.world_half, s.tint(rgb(193, 219, 231)));
-        disk(.{}, 0.005, 12.6, s.tint(rgb(222, 234, 235)));
-        const radius = w.kilnRadius();
-        if (radius > 0) heat(.{}, 0, radius, s.dark);
-        for (w.pads, 1..) |p, i| {
-            // Each circle gets its own height so overlapping ones do not flicker.
-            const lift = @as(f32, @floatFromInt(i)) * 0.0006;
-            if (p.kind == .lantern and p.built() and s.visible(p.pos)) heat(p.pos, lift, game.World.lantern_radius, s.dark);
-        }
+    /// Grass and flowers sprout wherever the heat reaches.
+    fn meadow(s: *Scene, w: *const game.World) void {
         var rng: std.Random.DefaultPrng = .init(161);
         const r = rng.random();
-        for (0..690) |_| {
-            const p: V = .{ .x = (r.float(f32) - 0.5) * 154, .y = (r.float(f32) - 0.5) * 154 };
-            const size = 0.1 + r.float(f32) * 0.3;
-            const c = rl.fade(s.tint(if (size > 0.3) snow else slate), 0.35);
-            if (!s.visible(p)) continue;
-            rl.drawLine3D(v3(p, 0.04), v3(p.add(.{ .x = size * 2, .y = size }), 0.04), c);
-        }
-        for (0..80) |i| {
-            const a = @as(f32, @floatFromInt(i)) * std.math.tau / 80;
-            const p: V = .{ .x = @cos(a) * 61.5, .y = @sin(a) * 61.5 };
-            if (!s.visible(p)) continue;
-            const h = 1.8 + @sin(a * 91) * 0.9;
-            s.gem(p, h * 0.12, h * 2.9, h * 1.3, h * 2.7, s.tint(slate));
-            s.gem(p.add(.{ .x = 0.2, .y = -0.1 }), h * 0.45, h * 2.0, h * 0.75, h * 1.9, s.tint(snow));
+        for (0..420) |i| {
+            const a = r.float(f32) * std.math.tau;
+            const d = 5 + 40 * r.float(f32);
+            const size = 0.7 + 0.6 * r.float(f32);
+            const p: V = .{ .x = @cos(a) * d, .y = @sin(a) * d };
+            if (!s.visible(p) or !w.isWarm(p.mul(1.05))) continue;
+            const root = M.scale(size, size, size).multiply(place(p, a));
+            if (i % 4 == 0) {
+                const petal = ([_]C{ snow, rgb(255, 150, 180), gold })[i / 4 % 3];
+                s.bare(root, .tube, .{ 0, 0.15, 0 }, .{ 0.06, 0.3, 0.06 }, leaf);
+                s.bare(root, .ball, .{ 0, 0.34, 0 }, .{ 0.3, 0.2, 0.3 }, petal);
+            } else for ([_]f32{ -0.16, 0, 0.16 }) |x| {
+                s.bare(root, .cone, .{ x, 0, x * x * 4 }, .{ 0.17, 0.42 - @abs(x), 0.17 }, rgb(122, 200, 66));
+            }
         }
     }
 
-    fn node(s: *Scene, n: game.Node) void {
+    fn cliffs(s: *Scene) void {
+        for (0..64) |i| {
+            const a = @as(f32, @floatFromInt(i)) * std.math.tau / 64;
+            const p: V = .{ .x = @cos(a) * 62.5, .y = @sin(a) * 62.5 };
+            if (!s.visible(p)) continue;
+            const h = 5 + @sin(a * 91) * 1.8;
+            s.part(place(p, a), .cone, .{ 0, -0.3, 0 }, .{ 7, h, 7 }, dark_stone);
+            s.bare(place(p, a), .cone, .{ 0, h * 0.52, 0 }, .{ 3.5, h * 0.46, 3.5 }, snow);
+        }
+    }
+
+    /// A star where the tool lands, drawn over whatever would hide it.
+    fn flash(s: *Scene, n: game.Node) void {
+        const t = (1 - n.shake) / 0.3;
+        if (t >= 1) return;
+        rl.gl.rlDisableDepthTest();
+        defer rl.gl.rlEnableDepthTest();
+        const wide = 1.7 * (1 - t) + 0.2;
+        const root = M.translate(0, 1.5, 0.2).multiply(place(n.pos, n.fall));
+        for (0..3) |i| s.full(root, .box, .{ 0, 0, 0 }, .{ 0, 0, @as(f32, @floatFromInt(i)) * std.math.pi / 3.0 }, .{ wide * 1.2, 0.11, 0.11 }, snow, .glow);
+        s.glow(root, .ball, .{ 0, 0, 0 }, .{ wide * 0.28, wide * 0.28, wide * 0.28 }, snow);
+    }
+
+    fn node(s: *Scene, n: game.Node, warm: bool) void {
         const a = n.size;
-        const p = n.pos.add(.{ .x = @sin(s.time * 32) * n.shake * 0.21 });
-        shadow(p, if (n.alive()) a * 1.55 else a * 0.65, s.tint(slate));
-        if (!n.alive()) {
-            s.box(p, 0.16, a * 0.7, 0.32, a * 0.7, 0.4, if (n.kind == .wood) wood else slate);
+        const hit = 1 - n.shake;
+        const chip = if (n.kind == .wood) pale_wood else ice;
+        if (n.shake > 0) s.burst(place(n.pos, 0), 0.9, hit, chip, 10);
+        if (n.kind == .stone) {
+            if (!n.alive()) {
+                s.part(place(n.pos, a), .ball, .{ 0, 0.05, 0 }, .{ a, 0.4, a * 0.8 }, dark_stone);
+                return;
+            }
+            s.shadow(n.pos, a * 1.25);
+            const squash = 1 - n.shake * 0.12;
+            const root = M.scale(a / squash, a * squash, a / squash).multiply(place(n.pos, a * 40));
+            s.part(root, .ball, .{ 0, 0.55, 0 }, .{ 2.1, 1.7, 1.8 }, stone);
+            s.part(root, .ball, .{ 0.75, 0.3, 0.35 }, .{ 1.1, 0.9, 1 }, dark_stone);
+            for ([_][2]f32{ .{ -0.35, 0.3 }, .{ 0.25, -0.25 }, .{ 0.15, 0.65 } }, 0..) |at, i| {
+                const tall = 0.7 + 0.25 * @as(f32, @floatFromInt(i));
+                s.full(root, .cone, .{ at[0], 0.95, at[1] }, .{ at[1] * 0.7, 0, -at[0] * 0.9 }, .{ 0.42, tall, 0.42 }, ice, .outlined);
+            }
+            if (!warm) s.bare(root, .ball, .{ -0.1, 1.18, -0.2 }, .{ 1.35, 0.5, 1.1 }, snow);
             return;
         }
-        if (n.kind == .wood) {
-            s.box(p, 0.7 * a, 0.43 * a, 1.4 * a, 0.43 * a, 0.2, wood);
-            for (0..3) |i| {
-                const k: f32 = @floatFromInt(i);
-                const h = (0.75 + k * 1.02) * a;
-                const width = (2.9 - k * 0.61) * a;
-                s.cone(p, h, width, 2.05 * a, rl.colorLerp(pine, teal, k * 0.07));
-                s.cone(p, h + 0.38 * a, width * 0.88, 1.75 * a, snow);
-            }
-        } else {
-            s.gem(p, 0.5 * a, 2.3 * a, 1.54 * a, 1.85 * a, s.tint(slate));
-            s.gem(p.add(.{ .x = -0.2 }), 1.03 * a, 1.7 * a, 0.61 * a, 1.36 * a, s.tint(snow));
-            s.gem(p.add(.{ .x = 0.78 }), 0.24, 0.85, 0.62, 0.68, s.tint(ice));
+        s.part(place(n.pos, 0), .tube, .{ 0, 0.2 * a, 0 }, .{ 0.62 * a, 0.5 * a, 0.62 * a }, dark_wood);
+        s.bare(place(n.pos, 0), .tube, .{ 0, 0.46 * a, 0 }, .{ 0.46 * a, 0.03, 0.46 * a }, pale_wood);
+        const dead = n.deadFor();
+        if (!n.alive() and dead > 0.95) return;
+        s.shadow(n.pos, a * 1.35);
+        // A felled tree tips over, bounces once and shrinks away.
+        const drop = @min(1, dead / 0.5);
+        const tip = if (n.alive()) @sin(hit * 15) * n.shake * n.shake * 0.3 else drop * drop * 1.5 - @max(0, @sin((dead - 0.5) * 12)) * 0.12;
+        const size = a * (if (n.alive()) 1 else std.math.clamp((0.95 - dead) / 0.25, 0.01, 1));
+        const root = M.scale(size, size, size).multiply(M.rotateX(tip)).multiply(place(n.pos, n.fall));
+        s.part(root, .tube, .{ 0, 0.55, 0 }, .{ 0.5, 1.1, 0.5 }, wood);
+        for ([_][3]f32{ .{ 0.85, 2.3, 1.9 }, .{ 1.8, 1.85, 1.7 }, .{ 2.7, 1.35, 1.6 } }, 0..) |tier, i| {
+            const green = rl.colorLerp(if (warm) leaf else frost_pine, if (warm) rgb(140, 214, 84) else teal, @as(f32, @floatFromInt(i)) * 0.22);
+            s.part(root, .cone, .{ 0, tier[0], 0 }, .{ tier[1], tier[2], tier[1] }, green);
+            if (!warm) s.bare(root, .cone, .{ 0, tier[0] + tier[2] * 0.42, 0 }, .{ tier[1] * 0.68, tier[2] * 0.66, tier[1] * 0.68 }, snow);
         }
     }
 
-    fn pad(s: *Scene, p: game.Pad) void {
-        if (!p.done()) {
-            tile(p.pos, if (p.kind == .kiln) amber else teal);
-            const total: f32 = @floatFromInt(p.cost(.wood) + p.cost(.stone));
-            const paid: f32 = @floatFromInt(p.paid[0] + p.paid[1]);
-            if (paid > 0) rl.drawPlane(v3(p.pos.add(.{ .x = -1.38 + 1.38 * paid / total, .y = 1.25 }), 0.062), .{ .x = 2.76 * paid / total, .y = 0.19 }, teal);
+    /// Debris flying out from a hit; `t` runs from 0 to 1.
+    fn burst(s: *Scene, root: M, h: f32, t: f32, color: C, count: usize) void {
+        for (0..count) |i| {
+            const k: f32 = @floatFromInt(i);
+            const a = k * 2.4;
+            const far = 0.4 + t * (1.2 + 0.45 * @mod(k, 3));
+            const y = h + t * (2.2 + 0.5 * @mod(k, 4)) - t * t * 4;
+            const size = 0.3 * (1 - t * 0.7);
+            if (y > 0) s.full(root, .box, .{ @cos(a) * far, y, @sin(a) * far }, .{ t * 9 + k, k, t * 7 }, .{ size, size * 0.5, size * 0.8 }, color, .outlined);
         }
+    }
+
+    fn pad(s: *Scene, p: game.Pad, warm: bool) void {
+        if (!p.done()) s.tile(p.pos, if (p.kind == .kiln) amber else teal);
+        const g = (game.footprint(p) orelse return);
         if (!p.built()) return;
-        const c = game.footprint(p) orelse return;
-        const g = c.pos;
-        shadow(g, c.radius + 0.5, s.tint(slate));
+        s.shadow(g.pos, g.radius + 0.35);
+        // New buildings and upgrades pop in with a wobble.
+        const pop = 1 + 0.35 * @exp(-p.age * 5) * @cos(p.age * 16);
+        const root = M.scale(pop, 2 - pop, pop).multiply(place(g.pos, 0));
         switch (p.kind) {
-            .hut, .lodge, .quarry, .yard => {
-                const roof = switch (p.kind) {
-                    .hut => rgb(167, 80, 67),
-                    .lodge => pine,
-                    else => slate,
-                };
-                s.box(g, 1.11, 3.5, 2.22, 2.7, 0, wood);
-                for (0..5) |i| s.box(g.add(.{ .y = 1.36 }), 0.25 + @as(f32, @floatFromInt(i)) * 0.44, 3.55, 0.075, 0.09, 0, rgb(87, 55, 48));
-                s.box(g.add(.{ .y = 1.37 }), 0.72, 0.67, 1.44, 0.07, 0, ink);
-                for ([_]f32{ -1.1, 1.1 }) |x| {
-                    s.box(g.add(.{ .x = x, .y = 1.4 }), 1.25, 0.7, 0.76, 0.12, 0, ink);
-                    s.box(g.add(.{ .x = x, .y = 1.47 }), 1.25, 0.48, 0.54, 0.04, 0, amber);
+            .hut => s.hut(root, warm),
+            .lodge => s.lodge(root, p.level, warm),
+            .quarry => s.quarry(root, p.level),
+            .yard => s.yard(root, p.level),
+            .kettle => {
+                for (0..7) |i| {
+                    const a = @as(f32, @floatFromInt(i)) * std.math.tau / 7;
+                    s.part(root, .ball, .{ @cos(a) * 1.1, 0.15, @sin(a) * 1.1 }, .{ 0.6, 0.45, 0.6 }, stone);
                 }
-                for ([_]f32{ -1, 1 }) |side| {
-                    const p0 = g.add(.{ .x = side * 1.03 });
-                    s.mesh(s.box_mesh, v3(p0, 2.55), .{ .x = 2.47, .y = 0.27, .z = 3.38 }, .{ .x = 0, .y = 0, .z = -side * 0.55 }, s.tint(roof));
-                    s.mesh(s.box_mesh, v3(p0, 2.73), .{ .x = 2.25, .y = 0.16, .z = 3.24 }, .{ .x = 0, .y = 0, .z = -side * 0.55 }, s.tint(snow));
-                }
-                s.box(g.add(.{ .x = 1.15, .y = -0.58 }), 3, 0.63, 1.68, 0.59, 0, slate);
+                s.glow(root, .cone, .{ 0, 0.1, 0 }, .{ 1.3, 0.8, 1.3 }, ember);
+                s.part(root, .ball, .{ 0, 1.15, 0 }, .{ 2.1, 1.6, 2.1 }, dark_stone);
+                s.part(root, .tube, .{ 0, 1.75, 0 }, .{ 1.9, 0.22, 1.9 }, stone);
+                s.glow(root, .tube, .{ 0, 1.86, 0 }, .{ 1.55, 0.06, 1.55 }, amber);
+                s.full(root, .tube, .{ 0.4, 2.2, 0 }, .{ 0, 0, -0.5 }, .{ 0.14, 1.5, 0.14 }, wood, .outlined);
+                s.smoke(root, 2, 3);
             },
             .lantern => {
-                s.box(g, 1.2, 0.26, 2.4, 0.28, 0, wood);
-                s.box(g, 2.4, 0.8, 0.2, 0.82, 0, ink);
-                s.box(g, 2.75, 0.54, 0.55, 0.53, 0.1, amber);
-                s.cone(g, 3, 0.95, 0.47, pine);
+                s.part(root, .tube, .{ 0, 0.2, 0 }, .{ 1.1, 0.4, 1.1 }, stone);
+                s.part(root, .tube, .{ 0, 1.6, 0 }, .{ 0.3, 2.8, 0.3 }, wood);
+                s.part(root, .tube, .{ 0, 2.95, 0 }, .{ 0.95, 0.16, 0.95 }, dark_wood);
+                s.glow(root, .ball, .{ 0, 3.4, 0 }, .{ 0.85, 0.95 + 0.06 * @sin(s.time * 9), 0.85 }, amber);
+                s.part(root, .cone, .{ 0, 3.75, 0 }, .{ 1.25, 0.75, 1.25 }, copper);
             },
-            .kettle => {
-                s.gem(g, 0.85, 2.6, 1.4, 2.5, s.tint(ink));
-                s.gem(g, 1.46, 2.17, 0.23, 2.1, amber);
-                s.steam(g, 1.5, 3);
-            },
-            .pack, .axe, .cloak => {
-                s.box(g, 0.5, 1.65, 0.99, 0.98, 0.1, wood);
-                s.box(g, 1.04, 1.93, 0.18, 1.21, 0.1, pine);
-                s.box(g, 1.31, 0.62, 0.39, 0.68, s.time, if (p.kind == .axe) ice else amber);
-            },
+            .pack, .axe, .cloak => s.stall(root, p.kind),
             .kiln => unreachable,
         }
-        if (p.age < 0.75) {
-            const a = p.age / 0.75;
-            for (0..10) |i| {
-                const k: f32 = @floatFromInt(i);
-                s.gem(g.add(.{ .x = @cos(k) * a * 3, .y = @sin(k) * a * 3 }), 0.4 + @sin(a * std.math.pi) * 2, 0.25, 0.35, 0.25, amber);
-            }
+        if (p.age < 0.9) s.burst(root, 0.6, p.age / 0.9, gold, 16);
+    }
+
+    fn tile(s: *Scene, p: V, color: C) void {
+        const root = place(p, 0);
+        s.part(root, .box, .{ 0, 0.03, 0 }, .{ 3.2, 0.1, 3.2 }, dark_wood);
+        for ([_]f32{ -0.9, 0, 0.9 }) |x| s.bare(root, .box, .{ x, 0.07, 0 }, .{ 0.8, 0.08, 2.7 }, wood);
+        for ([_]f32{ -1.5, 1.5 }) |k| {
+            s.bare(root, .box, .{ k, 0.1, 0 }, .{ 0.2, 0.12, 3.2 }, color);
+            s.bare(root, .box, .{ 0, 0.1, k }, .{ 3.2, 0.12, 0.2 }, color);
+        }
+    }
+
+    /// A round candle-shaped hut with its own little flame.
+    fn hut(s: *Scene, root: M, warm: bool) void {
+        s.part(root, .tube, .{ 0, 0.2, 0 }, .{ 3.7, 0.4, 3.7 }, stone);
+        s.part(root, .tube, .{ 0, 1.05, 0 }, .{ 3.1, 1.5, 3.1 }, plaster);
+        for ([_]f32{ -0.65, 0.65, 1.9, 3.14, 4.4 }) |a| s.part(root, .tube, .{ @sin(a) * 1.52, 1.05, @cos(a) * 1.52 }, .{ 0.3, 1.6, 0.3 }, wood);
+        s.part(root, .box, .{ 0, 0.95, 1.5 }, .{ 1, 1.4, 0.3 }, dark_wood);
+        s.glow(root, .ball, .{ 0.32, 0.95, 1.66 }, .{ 0.13, 0.13, 0.13 }, gold);
+        for ([_]f32{ 1.27, -1.27 }) |a| s.full(root, .box, .{ @sin(a) * 1.5, 1.2, @cos(a) * 1.5 }, .{ 0, a, 0 }, .{ 0.65, 0.65, 0.16 }, amber, .glow);
+        s.part(root, .cone, .{ 0, 1.6, 0 }, .{ 4.7, 2.1, 4.7 }, roof_red);
+        s.part(root, .cone, .{ 0, 2.6, 0 }, .{ 2.9, 1.8, 2.9 }, rl.colorLerp(roof_red, amber, 0.25));
+        if (!warm) s.bare(root, .cone, .{ 0, 3.25, 0 }, .{ 2, 1.25, 2 }, snow);
+        s.glow(root, .ball, .{ 0, 4.55, 0 }, .{ 0.38, 0.62 + 0.07 * @sin(s.time * 11), 0.38 }, amber);
+    }
+
+    fn lodge(s: *Scene, root: M, level: u8, warm: bool) void {
+        s.part(root, .box, .{ 0, 0.15, 0 }, .{ 4, 0.3, 3.2 }, stone);
+        s.part(root, .box, .{ 0, 1.1, 0 }, .{ 3.3, 1.7, 2.4 }, dark_wood);
+        for (0..4) |i| {
+            const y = 0.5 + @as(f32, @floatFromInt(i)) * 0.42;
+            for ([_]f32{ -1.2, 1.2 }) |z| s.log(root, .{ 0, y, z }, 0, 3.9, 0.44);
+            for ([_]f32{ -1.65, 1.65 }) |x| s.log(root, .{ x, y + 0.1, 0 }, std.math.pi / 2.0, 3, 0.4);
+        }
+        s.part(root, .box, .{ 0, 0.9, 1.4 }, .{ 0.95, 1.3, 0.3 }, rgb(86, 50, 34));
+        for ([_]f32{ -1, 1 }) |side| {
+            s.full(root, .box, .{ side * 1.07, 2.75, 0 }, .{ 0, 0, -side * 0.72 }, .{ 2.9, 0.32, 3.7 }, rgb(74, 160, 96), .outlined);
+            if (!warm) s.full(root, .box, .{ side * 1, 2.95, 0 }, .{ 0, 0, -side * 0.72 }, .{ 2.2, 0.2, 3.5 }, snow, .bare);
+        }
+        s.log(root, .{ 0, 3.65, 0 }, std.math.pi / 2.0, 4, 0.34);
+        s.full(root, .tube, .{ 0, 2.45, 1.5 }, .{ std.math.pi / 2.0, 0, 0 }, .{ 1.1, 0.2, 1.1 }, pale_wood, .outlined);
+        s.full(root, .box, .{ 0, 2.4, 1.68 }, .{ 0, 0, 0.6 }, .{ 0.12, 0.8, 0.1 }, dark_wood, .outlined);
+        s.full(root, .box, .{ -0.15, 2.68, 1.7 }, .{ 0, 0, 0.6 }, .{ 0.45, 0.3, 0.1 }, stone, .outlined);
+        for (0..@as(usize, level) * 2) |i| {
+            const row: f32 = @floatFromInt(i / 3);
+            const col: f32 = @floatFromInt(i % 3);
+            s.log(root, .{ 2.4 + (col - 1) * 0.42, 0.25 + row * 0.38, 0.2 }, std.math.pi / 2.0, 1.7, 0.42);
+        }
+    }
+
+    fn quarry(s: *Scene, root: M, level: u8) void {
+        s.part(root, .tube, .{ 0, 0.5, 0 }, .{ 4, 1, 4 }, dark_stone);
+        s.part(root, .tube, .{ 0, 1.3, -0.2 }, .{ 3, 0.9, 3 }, stone);
+        s.part(root, .box, .{ 0, 0.8, 1.6 }, .{ 1.3, 1.5, 0.8 }, rgb(70, 60, 74));
+        for ([_]f32{ -0.75, 0.75 }) |x| s.part(root, .box, .{ x, 0.85, 2 }, .{ 0.28, 1.7, 0.28 }, wood);
+        s.part(root, .box, .{ 0, 1.75, 2 }, .{ 2, 0.3, 0.36 }, wood);
+        s.part(root, .tube, .{ -0.7, 2.9, -0.4 }, .{ 0.32, 2.6, 0.32 }, wood);
+        s.full(root, .box, .{ 0.4, 4, -0.4 }, .{ 0, 0, 0.12 }, .{ 3, 0.28, 0.32 }, pale_wood, .outlined);
+        const sway = @sin(s.time * 1.4) * 0.12;
+        s.part(root, .tube, .{ 1.6 + sway * 0.5, 3.5, -0.4 }, .{ 0.07, 1.2, 0.07 }, dark_wood);
+        s.part(root, .ball, .{ 1.6 + sway, 2.75, -0.4 }, .{ 0.8, 0.7, 0.8 }, ice);
+        for (0..@as(usize, level) * 2) |i| {
+            const a = 0.7 + @as(f32, @floatFromInt(i)) * 0.95;
+            s.full(root, .cone, .{ @sin(a) * 1.9, 0.6, @cos(a) * 1.9 }, .{ @cos(a) * 0.4, 0, -@sin(a) * 0.4 }, .{ 0.6, 1.3, 0.6 }, ice, .outlined);
+        }
+    }
+
+    /// An open workshop under a striped awning.
+    fn yard(s: *Scene, root: M, level: u8) void {
+        s.part(root, .box, .{ 0, 0.12, 0 }, .{ 4, 0.24, 3.4 }, pale_wood);
+        for ([_][2]f32{ .{ -1.7, -1.3 }, .{ 1.7, -1.3 }, .{ -1.7, 1.3 }, .{ 1.7, 1.3 } }) |c| s.part(root, .tube, .{ c[0], 1.4, c[1] }, .{ 0.32, 2.6, 0.32 }, wood);
+        s.part(root, .box, .{ 0, 0.85, -0.5 }, .{ 2.2, 0.25, 1.1 }, wood);
+        for ([_]f32{ -0.85, 0.85 }) |x| s.part(root, .box, .{ x, 0.5, -0.5 }, .{ 0.25, 0.6, 0.9 }, dark_wood);
+        s.full(root, .tube, .{ 0.2, 1.15, -0.4 }, .{ 0, 0.5, 1.57 }, .{ 0.13, 1.1, 0.13 }, pale_wood, .outlined);
+        s.part(root, .box, .{ 0.68, 1.2, -0.65 }, .{ 0.32, 0.36, 0.6 }, stone);
+        s.part(root, .box, .{ -1.1, 0.6, 1 }, .{ 0.8, 0.75, 0.8 }, copper);
+        for (0..6) |i| {
+            const x = (@as(f32, @floatFromInt(i)) - 2.5) * 0.75;
+            s.full(root, .box, .{ x, 2.95, 0 }, .{ 0.2, 0, 0 }, .{ 0.75, 0.26, 4 }, if (i % 2 == 0) gold else snow, .outlined);
+        }
+        for (0..level) |i| {
+            const x = if (i == 0) @as(f32, -1.7) else 1.7;
+            s.part(root, .tube, .{ x, 3.6, -1.3 }, .{ 0.12, 1.6, 0.12 }, dark_wood);
+            s.part(root, .box, .{ x + 0.45, 4.1 + 0.05 * @sin(s.time * 5), -1.3 }, .{ 0.8, 0.5, 0.08 }, roof_red);
+        }
+    }
+
+    fn stall(s: *Scene, root: M, kind: game.PadKind) void {
+        const cloth = switch (kind) {
+            .pack => rgb(232, 142, 60),
+            .axe => rgb(96, 142, 226),
+            else => rgb(176, 104, 212),
+        };
+        s.part(root, .box, .{ 0, 0.5, 0 }, .{ 2, 0.9, 1.1 }, wood);
+        for ([_]f32{ -0.9, 0.9 }) |x| s.part(root, .tube, .{ x, 1.3, -0.4 }, .{ 0.18, 2.3, 0.18 }, dark_wood);
+        for (0..4) |i| {
+            const x = (@as(f32, @floatFromInt(i)) - 1.5) * 0.62;
+            s.full(root, .box, .{ x, 2.45, -0.1 }, .{ 0.35, 0, 0 }, .{ 0.62, 0.18, 1.5 }, if (i % 2 == 0) cloth else snow, .outlined);
+        }
+        const top = M.rotateY(s.time).multiply(M.translate(0, 1.35 + 0.08 * @sin(s.time * 3), 0.25)).multiply(root);
+        switch (kind) {
+            .pack => {
+                s.part(top, .box, .{ 0, 0, 0 }, .{ 0.65, 0.7, 0.45 }, copper);
+                s.part(top, .box, .{ 0, 0.2, 0.2 }, .{ 0.5, 0.25, 0.2 }, pale_wood);
+            },
+            .axe => {
+                s.part(top, .tube, .{ 0, 0, 0 }, .{ 0.12, 1, 0.12 }, dark_wood);
+                s.part(top, .box, .{ 0.18, 0.32, 0 }, .{ 0.5, 0.36, 0.12 }, ice);
+            },
+            else => s.part(top, .cone, .{ 0, -0.4, 0 }, .{ 0.8, 0.9, 0.8 }, cloth),
         }
     }
 
     fn kiln(s: *Scene, w: *const game.World) void {
         if (!s.visible(.{})) return;
         const level: f32 = @floatFromInt(w.kiln().level);
-        const height = 2.5 + level * 0.42;
-        shadow(.{}, 3.4, s.tint(slate));
-        s.gem(.{}, 0.2, 5.7, 0.8, 5.7, s.tint(slate));
-        s.gem(.{}, 0.3, 4.9, height * 2, 4.6, s.tint(clay));
-        s.box(.{ .y = 1.7 }, 0.95, 2.4, 1.5, 0.9, 0, copper);
-        s.box(.{ .y = 1.76 }, 0.85, 1.8, 1.1, 0.9, 0, ink);
-        s.box(.{}, height + 0.45, 1, 0.9, 1, 0, copper);
-        s.box(.{}, height + 0.95, 1.3, 0.16, 1.3, 0, slate);
-        for (0..w.kiln().level) |i| {
-            const x = (@as(f32, @floatFromInt(i)) - (level - 1) / 2) * 0.46;
-            s.gem(.{ .x = x, .y = 2.12 }, 1.95, 0.3, 0.42, 0.3, amber);
+        const pop = 1 + 0.2 * @exp(-w.kiln().age * 5) * @cos(w.kiln().age * 16);
+        const root = M.scale(pop, 2 - pop, pop).multiply(place(.{}, 0));
+        const height = 2.5 + level * 0.45;
+        s.shadow(.{}, 3.3);
+        for (0..12) |i| {
+            const a = @as(f32, @floatFromInt(i)) * std.math.tau / 12;
+            s.full(root, .box, .{ @sin(a) * 2.5, 0.25, @cos(a) * 2.5 }, .{ 0, a, 0 }, .{ 1.25, 0.6, 0.7 }, if (i % 2 == 0) stone else dark_stone, .outlined);
         }
-        if (w.fuel > 0) {
-            for (0..5) |i| {
-                const k: f32 = @floatFromInt(i);
-                const flicker = (0.77 + 0.17 * @sin(s.time * 11 + k * 7)) * (0.62 + 0.38 * w.fuel / w.maxFuel());
-                s.gem(.{ .x = (k - 2) * 0.34, .y = 2.2 + @sin(k) * 0.1 }, 0.7, 0.48, flicker * 1.4, 0.34, if (i % 2 == 0) amber else ember);
-            }
-            s.steam(.{}, height + 1.2, 6);
+        s.part(root, .ball, .{ 0, 0.4, 0 }, .{ 4.7, height * 2, 4.7 }, clay);
+        // One gold band per kiln level.
+        for (0..w.kiln().level) |i| {
+            const y = 0.9 + (height - 1.2) * (@as(f32, @floatFromInt(i)) + 0.5) / 5;
+            const up = y / height;
+            const wide = 4.7 * @sqrt(1 - up * up) + 0.14;
+            s.part(root, .tube, .{ 0, 0.4 + y, 0 }, .{ wide, 0.16, wide }, gold);
+        }
+        s.part(root, .tube, .{ 0, height + 0.6, 0 }, .{ 1.2, 0.9, 1.2 }, copper);
+        s.part(root, .tube, .{ 0, height + 1.1, 0 }, .{ 1.6, 0.26, 1.6 }, stone);
+        for ([_]f32{ 0, std.math.pi / 2.0 }) |a| s.mouth(M.rotateY(a).multiply(root), w.fuel / w.maxFuel());
+        if (w.fuel > 0) s.smoke(root, height + 1.3, 6);
+        if (w.kiln().age < 0.9 and w.time > 1) s.burst(root, 2.5, w.kiln().age / 0.9, gold, 20);
+    }
+
+    fn mouth(s: *Scene, root: M, fuel: f32) void {
+        s.part(root, .box, .{ 0, 0.95, 1.85 }, .{ 2.1, 1.6, 1 }, stone);
+        s.part(root, .box, .{ 0, 1.85, 1.95 }, .{ 2.4, 0.32, 1.2 }, dark_stone);
+        s.bare(root, .box, .{ 0, 0.85, 2.1 }, .{ 1.5, 1.2, 0.6 }, if (fuel > 0) rgb(120, 34, 22) else ink);
+        if (fuel <= 0) return;
+        for (0..4) |i| {
+            const k: f32 = @floatFromInt(i);
+            const tall = (0.7 + 0.16 * @sin(s.time * 10 + k * 7)) * (0.55 + 0.6 * fuel);
+            s.glow(root, .cone, .{ (k - 1.5) * 0.36, 0.3, 2.42 }, .{ 0.5, tall * 1.5, 0.3 }, ember);
+            s.glow(root, .cone, .{ (k - 1.5) * 0.34, 0.3, 2.5 }, .{ 0.3, tall, 0.3 }, amber);
         }
     }
 
-    fn steam(s: *Scene, p: V, h: f32, count: usize) void {
+    fn smoke(s: *Scene, root: M, h: f32, count: usize) void {
         for (0..count) |i| {
-            const t = @mod(s.time * 0.5 + @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(count)), 1);
-            const size = 0.24 + t * 0.85;
-            s.gem(p.add(.{ .x = t * t * 2, .y = t * -0.7 }), h + t * 3.9, size, size * 0.8, size, rl.fade(s.tint(snow), (1 - t) * 0.66));
+            const t = @mod(s.time * 0.4 + @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(count)), 1);
+            const size = 0.4 + t * 1.1;
+            s.full(root, .ball, .{ t * t * 1.8, h + t * 3.6, -t * 0.6 }, .{ 0, 0, 0 }, .{ size, size, size }, rl.fade(snow, (1 - t) * 0.75), .bare);
         }
     }
 
     fn depot(s: *Scene, w: *const game.World) void {
         if (!s.visible(game.drop_pos)) return;
-        tile(game.drop_pos, teal);
+        s.tile(game.drop_pos, snow);
         for ([_]game.Resource{ .wood, .stone }) |r| {
-            const p = game.pilePos(r);
-            s.box(p, 0.12, 2.9, 0.24, 2.82, 0, wood);
-            const count = @min(18, w.stock[@backingInt(r)]);
-            for (0..count) |i| {
-                const x: f32 = @floatFromInt(i % 3);
-                const z: f32 = @floatFromInt(i / 3 % 2);
-                const layer: f32 = @floatFromInt(i / 6);
-                s.item(r, p.add(.{ .x = (x - 1) * 0.78, .y = (z - 0.5) * 1.14 }), 0.48 + layer * 0.42, 0.9, std.math.pi / 2.0);
+            const root = place(game.pilePos(r), 0);
+            s.part(root, .box, .{ 0, 0.1, 0 }, .{ 3.1, 0.2, 2.8 }, pale_wood);
+            for ([_]f32{ -1.55, 1.55 }) |x| s.part(root, .box, .{ x, 0.45, 0 }, .{ 0.18, 0.9, 2.8 }, wood);
+            var left = @min(24, (w.stock[@backingInt(r)] + 1) / 2);
+            var row: usize = 0;
+            while (left > 0) : (row += 1) {
+                const wide: usize = if (r == .wood) 6 - @min(row, 5) else 9;
+                for (0..@min(left, wide)) |i| {
+                    const x: f32 = @floatFromInt(if (r == .wood) i else i % 3);
+                    const y = 0.42 + @as(f32, @floatFromInt(row)) * 0.4;
+                    if (r == .wood) {
+                        s.log(root, .{ (x - @as(f32, @floatFromInt(wide - 1)) / 2) * 0.46, y, 0 }, std.math.pi / 2.0, 2.3, 0.44);
+                    } else s.item(root, .stone, .{ (x - 1) * 0.85, y, (@as(f32, @floatFromInt(i / 3)) - 1) * 0.8 }, 1.3);
+                }
+                left -= @min(left, wide);
             }
         }
     }
 
-    fn item(s: *Scene, r: game.Resource, p: V, h: f32, size: f32, yaw: f32) void {
-        if (r == .stone) {
-            s.gem(p, h, size * 0.69, size * 0.45, size * 0.67, s.tint(ice));
-        } else {
-            s.box(p, h, size * 1.08, size * 0.3, size * 0.37, yaw, wood);
-            const delta: V = .{ .x = @cos(yaw) * size * 0.53, .y = -@sin(yaw) * size * 0.53 };
-            for ([_]f32{ -1, 1 }) |sign| s.box(p.add(delta.mul(sign)), h, 0.052, size * 0.25, size * 0.31, yaw, rgb(220, 170, 108));
+    fn log(s: *Scene, root: M, at: [3]f32, yaw: f32, len: f32, thick: f32) void {
+        const turned = M.rotateZ(std.math.pi / 2.0).multiply(M.rotateY(yaw)).multiply(M.translate(at[0], at[1], at[2])).multiply(root);
+        s.part(turned, .tube, .{ 0, 0, 0 }, .{ thick, len, thick }, wood);
+        s.bare(turned, .tube, .{ 0, 0, 0 }, .{ thick * 0.72, len + 0.06, thick * 0.72 }, pale_wood);
+    }
+
+    fn item(s: *Scene, root: M, r: game.Resource, at: [3]f32, size: f32) void {
+        switch (r) {
+            .wood => s.log(root, at, 0, size * 0.95, size * 0.32),
+            .stone => s.part(root, .ball, at, .{ size * 0.62, size * 0.46, size * 0.55 }, ice),
         }
     }
 
     fn folk(s: *Scene, f: game.Folk) void {
-        const coats = [_]C{ teal, rgb(203, 111, 124), rgb(222, 177, 92), rgb(138, 121, 197) };
-        const load: [3]game.Resource = @splat(f.kind);
-        shadow(f.pos, 0.72, s.tint(slate));
-        s.person(f.pos, f.yaw, f.walk, f.timer, f.working, if (f.frozen) slate else coats[f.tint % coats.len], if (f.frozen) ice else snow, !f.frozen, load[0..f.carrying]);
-        if (f.frozen) s.gem(f.pos, 1.3, 1.9, 3.3, 1.7, rl.fade(ice, 0.52 - f.thaw * 0.1));
+        const coats = [_]C{ rgb(72, 176, 216), rgb(232, 104, 128), rgb(150, 122, 226), rgb(112, 196, 112), rgb(240, 150, 84) };
+        const load: [8]game.Resource = @splat(f.kind);
+        s.person(.{
+            .pos = f.pos,
+            .yaw = f.yaw,
+            .walk = f.walk,
+            .swing = if (f.working) f.timer else null,
+            .tool = f.kind,
+            .coat = if (f.frozen) rgb(142, 178, 214) else coats[f.tint % coats.len],
+            .hat = if (f.frozen) rgb(112, 148, 190) else jobColor(f.job),
+            .lit = !f.frozen,
+            .load = load[0..f.carrying],
+        });
+        if (!f.frozen) return;
+        const left = 1 - f.thaw / game.thaw_time;
+        const shiver = if (f.thaw > 0) @sin(s.time * 50) * 0.04 else 0;
+        const root = place(f.pos.add(.{ .x = shiver }), 0.5);
+        s.full(root, .box, .{ 0, 0.25 + 1.3 * left, 0 }, .{ 0, 0, 0 }, .{ 1.9, 0.3 + 2.6 * left, 1.9 }, rl.fade(ice, 0.5), .bare);
+        s.part(root, .box, .{ 0, 0.15, 0 }, .{ 2.1, 0.35, 2.1 }, ice);
     }
 
-    fn person(s: *Scene, p: V, yaw: f32, walk: f32, swing: f32, working: bool, coat: C, scarf: C, lit: bool, load: []const game.Resource) void {
-        const side: V = .{ .x = @cos(yaw), .y = -@sin(yaw) };
-        const face: V = .{ .x = @sin(yaw), .y = @cos(yaw) };
-        const bob = @sin(walk * 2) * 0.045;
+    const Pose = struct {
+        pos: V,
+        yaw: f32,
+        walk: f32,
+        /// Progress through a tool swing, landing at 1; null when hands are free.
+        swing: ?f32,
+        tool: game.Resource,
+        coat: C,
+        hat: C,
+        lit: bool = true,
+        load: []const game.Resource,
+        size: f32 = 1,
+    };
+
+    fn person(s: *Scene, p: Pose) void {
+        s.shadow(p.pos, 0.75 * p.size);
+        const stride = @sin(p.walk);
+        const lean: f32 = if (p.swing) |t| leanAt(t) else 0;
+        const root = M.scale(p.size, p.size, p.size).multiply(place(p.pos, p.yaw));
+        for ([_]f32{ -1, 1 }) |k| s.part(root, .ball, .{ k * 0.27, 0.16 + @max(0, stride * k) * 0.18, stride * k * 0.32 }, .{ 0.42, 0.36, 0.58 }, dark_wood);
+        const body = M.rotateX(lean).multiply(M.translate(0, 0.12 + @abs(stride) * 0.09, 0)).multiply(root);
+        s.part(body, .cone, .{ 0, 0.1, 0 }, .{ 1.35, 1.9, 1.2 }, p.coat);
+        s.part(body, .tube, .{ 0, 1.2, 0 }, .{ 0.82, 0.24, 0.78 }, snow);
+        s.part(body, .ball, .{ 0, 1.72, 0.02 }, .{ 1.08, 1, 1 }, wax);
+        for ([_]f32{ -0.2, 0.2 }) |x| s.bare(body, .ball, .{ x, 1.72, 0.48 }, .{ 0.14, 0.22, 0.1 }, ink);
+        s.bare(body, .ball, .{ 0, 1.6, 0.52 }, .{ 0.18, 0.14, 0.16 }, rgb(255, 160, 130));
+        s.part(body, .tube, .{ 0, 2.06, 0 }, .{ 1.28, 0.16, 1.24 }, p.hat);
+        s.part(body, .cone, .{ 0, 2.1, 0 }, .{ 0.98, 0.85, 0.98 }, p.hat);
+        if (p.lit) s.glow(body, .ball, .{ 0, 3.08, 0 }, .{ 0.3, 0.52 + 0.08 * @sin(s.time * 13 + p.pos.x), 0.3 }, amber);
+
         for ([_]f32{ -1, 1 }) |k| {
-            const stride = @sin(walk) * k;
-            const foot = p.add(side.mul(k * 0.25)).add(face.mul(stride * 0.21));
-            s.box(foot, 0.23 + @max(0, stride) * 0.12, 0.35, 0.45, 0.47, yaw, ink);
-            const arm = p.add(side.mul(k * 0.57)).add(face.mul(if (working and k > 0) -@cos(swing * std.math.tau) * 0.34 else -stride * 0.13));
-            const h = 1.06 + (if (working and k > 0) @sin(swing * std.math.tau) * 0.43 else @as(f32, 0));
-            s.box(arm, h, 0.28, 0.6, 0.34, yaw, coat);
-            s.box(arm, h - 0.28, 0.28, 0.22, 0.32, yaw, ink);
-            if (working and k > 0) {
-                s.box(arm.add(face.mul(0.25)), h - 0.18, 0.13, 0.14, 0.68, yaw, wood);
-                s.box(arm.add(face.mul(0.57)), h - 0.19, 0.18, 0.38, 0.28, yaw, ice);
-            }
+            const angle = if (p.swing) |t| swingAt(t) else stride * k * 0.6;
+            const inward: f32 = if (p.swing != null) -k * 0.42 else k * 0.25;
+            const arm = M.rotateZ(inward).multiply(M.rotateX(angle)).multiply(M.translate(k * 0.48, 1.18, 0.08)).multiply(body);
+            s.part(arm, .tube, .{ 0, -0.3, 0 }, .{ 0.3, 0.62, 0.3 }, p.coat);
+            s.part(arm, .ball, .{ 0, -0.66, 0 }, .{ 0.32, 0.32, 0.32 }, wax);
         }
-        s.cone(p, 0.35 + bob, 1.5, 1.75, coat);
-        s.box(p, 1.42 + bob, 0.66, 0.2, 0.62, yaw, scarf);
-        s.gem(p, 1.78 + bob, 0.8, 0.8, 0.78, s.tint(wax));
-        for ([_]f32{ -0.15, 0.15 }) |k| s.box(p.add(face.mul(0.36)).add(side.mul(k)), 1.76 + bob, 0.09, 0.15, 0.08, yaw, ink);
-        s.cone(p, 1.98 + bob, 1.02, 0.85, copper);
-        if (lit) s.gem(p, 2.95 + bob, 0.27, 0.48 + 0.08 * @sin(s.time * 13 + p.x), 0.27, amber);
-        s.box(p.add(face.mul(-0.44)), 1.06, 0.68, 0.85, 0.4, yaw, wood);
-        for (load, 0..) |r, i| {
-            const row: f32 = @floatFromInt(i / 2);
-            const col: f32 = @floatFromInt(i % 2);
-            s.item(r, p.add(face.mul(-0.46)).add(side.mul((col - 0.5) * 0.57)), 1.26 + row * 0.19 + bob, 0.54, yaw + std.math.pi / 2.0);
+        if (p.swing) |t| {
+            s.tool(M.scale(1.3, 0.88, 1.3).multiply(M.rotateX(swingAt(t))).multiply(M.translate(0, 1.18, 0.08)).multiply(body), p.tool);
+            // A bright smear trails the tool head through the fast part of the swing.
+            if (t > 0.72) for (1..5) |i| {
+                const k: f32 = @floatFromInt(i);
+                const behind = M.rotateX(swingAt(@max(0.7, t - k * 0.035))).multiply(M.translate(0, 1.18, 0.08)).multiply(body);
+                s.full(behind, .box, .{ 0, -1.55, -0.3 }, .{ 0, 0, 0 }, .{ 0.12, 0.75, 0.8 }, rl.fade(snow, 0.7 - k * 0.12), .flat);
+            };
+        }
+
+        if (p.load.len > 0) s.part(body, .box, .{ 0, 0.85, -0.62 }, .{ 0.95, 0.16, 0.6 }, dark_wood);
+        for (p.load, 0..) |r, i| {
+            const y = 1.08 + @as(f32, @floatFromInt(i)) * 0.25;
+            // The stack sways more towards the top.
+            const sway = @sin(p.walk + y) * 0.02 * @as(f32, @floatFromInt(i));
+            s.item(body, r, .{ sway, y, -0.68 }, 1);
+        }
+    }
+
+    fn tool(s: *Scene, grip: M, kind: game.Resource) void {
+        s.part(grip, .tube, .{ 0, -1.15, 0 }, .{ 0.15, 1.6, 0.15 }, pale_wood);
+        switch (kind) {
+            .wood => {
+                s.part(grip, .box, .{ 0, -1.75, -0.18 }, .{ 0.2, 0.42, 0.6 }, dark_stone);
+                s.part(grip, .box, .{ 0, -1.75, -0.55 }, .{ 0.12, 0.72, 0.24 }, snow);
+            },
+            .stone => for ([_]f32{ -1, 1 }) |k| {
+                s.full(grip, .cone, .{ 0, -1.8, 0 }, .{ k * std.math.pi / 2.0 + 0.2 * k, 0, 0 }, .{ 0.28, 0.85, 0.28 }, stone, .outlined);
+            },
         }
     }
 };
 
-fn disk(pos: V, y: f32, radius: f32, color: C) void {
-    rl.drawCylinderEx(v3(pos, y - 0.04), v3(pos, y), radius, radius, 80, color);
+fn place(p: V, yaw: f32) M {
+    return M.rotateY(yaw).multiply(M.translate(p.x, 0, p.y));
 }
 
-fn heat(pos: V, lift: f32, radius: f32, dark: f32) void {
-    disk(pos, 0.014 + lift, radius, rl.fade(amber, 0.16 + 0.12 * dark));
-    disk(pos, 0.023 + lift, radius * 0.72, rl.fade(amber, 0.12 + 0.16 * dark));
-    for (0..52) |i| {
-        const a = @as(f32, @floatFromInt(i)) * std.math.tau / 52;
-        const b = a + 0.07;
-        rl.drawLine3D(v3(pos.add(.{ .x = @cos(a) * radius, .y = @sin(a) * radius }), 0.043), v3(pos.add(.{ .x = @cos(b) * radius, .y = @sin(b) * radius }), 0.043), rl.fade(amber, 0.8));
+/// Arm angle over one swing: haul the tool overhead, hang there, then slam it down.
+fn swingAt(t: f32) f32 {
+    const low = -1.2;
+    const high = -3.5;
+    if (t < 0.45) {
+        const k = t / 0.45;
+        return low + (high - low) * k * k * (3 - 2 * k);
     }
+    if (t < 0.72) return high - 0.12 * (t - 0.45) / 0.27;
+    const k = (t - 0.72) / 0.28;
+    return high - 0.12 + (low - high + 0.12) * k * k;
 }
 
-fn shadow(p: V, radius: f32, c: C) void {
-    rl.drawCylinderEx(v3(p.add(.{ .x = 0.18, .y = 0.14 }), 0.024), v3(p.add(.{ .x = 0.18, .y = 0.14 }), 0.035), radius, radius, 12, rl.fade(c, 0.3));
+/// The whole body rocks back with the wind-up and throws itself into the blow.
+fn leanAt(t: f32) f32 {
+    if (t < 0.45) return 0.38 - 0.62 * t / 0.45;
+    if (t < 0.72) return -0.24;
+    const k = (t - 0.72) / 0.28;
+    return -0.24 + 0.62 * k * k;
 }
 
-fn tile(p: V, color: C) void {
-    rl.drawPlane(v3(p, 0.049), .{ .x = 3, .y = 3 }, rl.fade(ink, 0.74));
-    for ([_]f32{ -1.45, 1.45 }) |k| {
-        rl.drawPlane(v3(p.add(.{ .x = k }), 0.057), .{ .x = 0.12, .y = 3 }, color);
-        rl.drawPlane(v3(p.add(.{ .y = k }), 0.057), .{ .x = 3, .y = 0.12 }, color);
+test "a tool swing is one continuous motion" {
+    var t: f32 = 0;
+    while (t < 1) : (t += 0.001) {
+        try std.testing.expect(@abs(swingAt(t + 0.001) - swingAt(t)) < 0.05);
+        try std.testing.expect(@abs(leanAt(t + 0.001) - leanAt(t)) < 0.05);
     }
+    try std.testing.expectApproxEqAbs(swingAt(0), swingAt(1), 0.001);
+    try std.testing.expectApproxEqAbs(leanAt(0), leanAt(1), 0.001);
 }
 
 const vertex =
@@ -357,10 +653,13 @@ const vertex =
     \\in vec3 vertexPosition;
     \\in vec3 vertexNormal;
     \\uniform mat4 mvp;
+    \\uniform mat4 matModel;
     \\uniform mat4 matNormal;
     \\out vec3 normal;
+    \\out vec3 world;
     \\void main() {
     \\    normal = mat3(matNormal) * vertexNormal;
+    \\    world = (matModel * vec4(vertexPosition, 1.0)).xyz;
     \\    gl_Position = mvp * vec4(vertexPosition, 1.0);
     \\}
 ;
@@ -368,10 +667,51 @@ const vertex =
 const fragment =
     \\#version 330
     \\in vec3 normal;
+    \\in vec3 world;
     \\uniform vec4 colDiffuse;
+    \\uniform vec4 style;
+    \\uniform float dark;
+    \\uniform vec3 heat[4];
     \\out vec4 color;
+    \\
+    \\float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    \\float noise(vec2 p) {
+    \\    vec2 i = floor(p), f = fract(p);
+    \\    f = f * f * (3.0 - 2.0 * f);
+    \\    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+    \\}
+    \\
+    \\vec3 ground(vec2 p, float thaw) {
+    \\    float soft = noise(p * 0.22), fine = noise(p * 1.3);
+    \\    vec3 snow = mix(vec3(0.80, 0.90, 0.99), vec3(0.95, 0.98, 1.0), smoothstep(0.35, 0.65, soft + fine * 0.25));
+    \\    vec3 grass = mix(vec3(0.42, 0.72, 0.24), vec3(0.55, 0.81, 0.29), step(0.5, soft * 0.7 + fine * 0.3));
+    \\    vec3 dirt = mix(vec3(0.80, 0.61, 0.38), vec3(0.88, 0.70, 0.46), step(0.5, fine));
+    \\    float edge = thaw + (fine - 0.5) * 1.6 + (soft - 0.5) * 2.0;
+    \\    grass = mix(dirt, grass, smoothstep(5.1, 5.3, length(p) + (fine - 0.5) * 1.8));
+    \\    vec3 c = mix(snow, vec3(0.62, 0.76, 0.93), smoothstep(-0.55, -0.5, edge));
+    \\    c = mix(c, vec3(0.60, 0.50, 0.32), smoothstep(-0.12, -0.07, edge));
+    \\    return mix(c, grass, smoothstep(0.55, 0.6, edge));
+    \\}
+    \\
     \\void main() {
-    \\    float light = 0.62 + 0.38 * max(0.0, dot(normalize(normal), normalize(vec3(-0.6, 1.0, 0.38))));
-    \\    color = vec4(colDiffuse.rgb * light, colDiffuse.a);
+    \\    int look = int(style.x * 255.0 + 0.5);
+    \\    float thaw = -100.0, fire = 0.0;
+    \\    for (int i = 0; i < 4; i++) {
+    \\        if (heat[i].z <= 0.0) continue;
+    \\        float d = distance(world.xz, heat[i].xy);
+    \\        thaw = max(thaw, heat[i].z - d);
+    \\        fire = max(fire, 1.0 - smoothstep(0.1, 1.12, d / heat[i].z));
+    \\    }
+    \\    vec3 c = colDiffuse.rgb;
+    \\    if (look == 3) c = ground(world.xz, thaw);
+    \\    if (look == 4) c = c * 0.26 + vec3(0.02, 0.02, 0.05);
+    \\    if (look < 2) {
+    \\        vec3 n = normalize(normal);
+    \\        float sun = dot(n, normalize(vec3(-0.35, 1.0, 0.75)));
+    \\        c *= 0.70 + 0.20 * smoothstep(0.08, 0.16, sun) + 0.14 * smoothstep(0.66, 0.74, sun);
+    \\    }
+    \\    vec3 night = mix(vec3(0.34, 0.42, 0.80), vec3(1.10, 0.84, 0.62), fire);
+    \\    if (look != 2) c *= mix(vec3(1.0), night, dark);
+    \\    color = vec4(c, colDiffuse.a);
     \\}
 ;
