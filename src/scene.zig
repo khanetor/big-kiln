@@ -41,10 +41,22 @@ pub fn v3(p: V, y: f32) rl.Vector3 {
 pub fn jobColor(job: game.Job) C {
     return switch (job) {
         .rest => copper,
-        .chop => rgb(98, 200, 84),
-        .mine => rgb(112, 150, 236),
+        .gather => rgb(98, 200, 84),
+        .haul => gold,
+        .craft => rgb(112, 150, 236),
         .stoke => rgb(255, 104, 72),
-        .build => gold,
+        .sick => rgb(196, 214, 170),
+    };
+}
+
+pub fn itemColor(i: game.Item) C {
+    return switch (i) {
+        .log => rgb(206, 128, 70),
+        .rock => rgb(150, 162, 184),
+        .root => rgb(206, 110, 190),
+        .plank => rgb(250, 206, 130),
+        .block => ice,
+        .soup => rgb(255, 150, 70),
     };
 }
 
@@ -140,9 +152,15 @@ pub const Scene = struct {
             if (s.visible(n.pos)) s.node(n, w.isWarm(n.pos));
         }
         for (w.pads) |p| {
-            if (w.padVisible(p) and s.visible(p.pos)) s.pad(p, w.isWarm(p.pos));
+            if (w.padVisible(p) and s.visible(p.pos)) s.pad(p, w.isWarm(p.pos), w.missing(p) != null);
         }
         s.depot(w);
+        for (w.stations) |st| {
+            if (w.levelOf(st.kind) > 0 and s.visible(st.pos)) s.station(st, w.levelOf(st.kind));
+            if (w.levelOf(st.rope) == 0) continue;
+            s.ropeway(game.pilePos(st.takes), st.inPos(), st.takes);
+            if (st.makes != .soup) s.ropeway(st.outPos(), game.pilePos(st.makes), st.makes);
+        }
         for (w.folk) |f| {
             if (s.visible(f.pos)) s.folk(f);
         }
@@ -153,7 +171,7 @@ pub const Scene = struct {
             .yaw = p.yaw,
             .walk = p.walk,
             .swing = if (p.working) p.swing else null,
-            .tool = if (w.nearestNode(p.pos, null, 3)) |n| w.nodes[n].kind else .wood,
+            .tool = if (w.nearestNode(p.pos, null, 3)) |n| w.nodes[n].kind else .plank,
             .coat = gold,
             .hat = copper,
             .load = p.load[0..p.count],
@@ -178,7 +196,7 @@ pub const Scene = struct {
         var n: usize = 1;
         for (w.pads) |p| {
             if (p.kind != .lantern) continue;
-            if (p.built()) heat[n] = .{ .x = p.pos.x, .y = p.pos.y, .z = game.World.lantern_radius };
+            if (p.built()) heat[n] = .{ .x = p.pos.x, .y = p.pos.y, .z = game.lantern_radius };
             n += 1;
         }
         const dark = w.darkness();
@@ -240,9 +258,23 @@ pub const Scene = struct {
     fn node(s: *Scene, n: game.Node, warm: bool) void {
         const a = n.size;
         const hit = 1 - n.shake;
-        const chip = if (n.kind == .wood) pale_wood else ice;
+        const chip = switch (n.kind) {
+            .log => pale_wood,
+            .rock => ice,
+            else => dark_wood,
+        };
         if (n.shake > 0) s.burst(place(n.pos, 0), 0.9, hit, chip, 10);
-        if (n.kind == .stone) {
+        if (n.kind == .root) {
+            const root = M.scale(a, a, a).multiply(M.rotateX(@sin(hit * 15) * n.shake * 0.2)).multiply(place(n.pos, n.fall));
+            s.part(root, .ball, .{ 0, 0.02, 0 }, .{ 1.7, 0.5, 1.5 }, if (warm) dark_wood else snow);
+            if (!n.alive()) return;
+            for ([_][2]f32{ .{ -0.35, 0.1 }, .{ 0.35, 0.2 }, .{ 0, -0.3 } }) |at| {
+                s.part(root, .ball, .{ at[0], 0.35, at[1] }, .{ 0.55, 0.6, 0.55 }, itemColor(.root));
+                for ([_]f32{ -0.5, 0, 0.5 }) |lean| s.full(root, .cone, .{ at[0], 0.55, at[1] }, .{ 0, 0, lean }, .{ 0.2, 0.75, 0.2 }, leaf, .outlined);
+            }
+            return;
+        }
+        if (n.kind == .rock) {
             if (!n.alive()) {
                 s.part(place(n.pos, a), .ball, .{ 0, 0.05, 0 }, .{ a, 0.4, a * 0.8 }, dark_stone);
                 return;
@@ -289,8 +321,8 @@ pub const Scene = struct {
         }
     }
 
-    fn pad(s: *Scene, p: game.Pad, warm: bool) void {
-        if (!p.done()) s.tile(p.pos, if (p.kind == .kiln) amber else teal);
+    fn pad(s: *Scene, p: game.Pad, warm: bool, locked: bool) void {
+        if (!p.done()) s.tile(p.pos, if (locked) dark_stone else if (p.kind == .kiln) amber else teal);
         const g = (game.footprint(p) orelse return);
         if (!p.built()) return;
         s.shadow(g.pos, g.radius + 0.35);
@@ -298,10 +330,23 @@ pub const Scene = struct {
         const pop = 1 + 0.35 * @exp(-p.age * 5) * @cos(p.age * 16);
         const root = M.scale(pop, 2 - pop, pop).multiply(place(g.pos, 0));
         switch (p.kind) {
-            .hut => s.hut(root, warm),
-            .lodge => s.lodge(root, p.level, warm),
-            .quarry => s.quarry(root, p.level),
-            .yard => s.yard(root, p.level),
+            .hut => s.hut(root, warm, roof_red),
+            .infirmary => {
+                s.hut(root, warm, rgb(94, 196, 184));
+                s.part(root, .box, .{ 0, 2.2, 1.95 }, .{ 1.1, 1.1, 0.16 }, snow);
+                for ([_]f32{ -0.17, 0.17 }) |x| s.bare(root, .ball, .{ x, 2.33, 2.04 }, .{ 0.42, 0.42, 0.12 }, roof_red);
+                s.full(root, .box, .{ 0, 2.16, 2.04 }, .{ 0, 0, std.math.pi / 4.0 }, .{ 0.42, 0.42, 0.1 }, roof_red, .bare);
+            },
+            .sawmill => s.sawmill(root, p.level, warm),
+            .mason => s.mason(root, p.level),
+            .warehouse => s.warehouse(root, p.level),
+            .rope_saw, .rope_mason, .rope_food => {
+                s.part(root, .box, .{ 0, 0.2, 0 }, .{ 1.6, 0.4, 1.6 }, stone);
+                s.part(root, .box, .{ 0, 1.3, 0 }, .{ 0.4, 2.2, 0.4 }, wood);
+                const wheel = M.rotateX(s.time * 2).multiply(M.translate(0.42, 2.2, 0)).multiply(root);
+                s.full(wheel, .tube, .{ 0, 0, 0 }, .{ 0, 0, std.math.pi / 2.0 }, .{ 1.5, 0.25, 1.5 }, copper, .outlined);
+                for ([_]f32{ 0, std.math.pi / 2.0 }) |a| s.full(wheel, .box, .{ 0.16, 0, 0 }, .{ a, 0, 0 }, .{ 0.1, 1.3, 0.16 }, pale_wood, .bare);
+            },
             .kettle => {
                 for (0..7) |i| {
                     const a = @as(f32, @floatFromInt(i)) * std.math.tau / 7;
@@ -338,20 +383,20 @@ pub const Scene = struct {
     }
 
     /// A round candle-shaped hut with its own little flame.
-    fn hut(s: *Scene, root: M, warm: bool) void {
+    fn hut(s: *Scene, root: M, warm: bool, roof: C) void {
         s.part(root, .tube, .{ 0, 0.2, 0 }, .{ 3.7, 0.4, 3.7 }, stone);
         s.part(root, .tube, .{ 0, 1.05, 0 }, .{ 3.1, 1.5, 3.1 }, plaster);
         for ([_]f32{ -0.65, 0.65, 1.9, 3.14, 4.4 }) |a| s.part(root, .tube, .{ @sin(a) * 1.52, 1.05, @cos(a) * 1.52 }, .{ 0.3, 1.6, 0.3 }, wood);
         s.part(root, .box, .{ 0, 0.95, 1.5 }, .{ 1, 1.4, 0.3 }, dark_wood);
         s.glow(root, .ball, .{ 0.32, 0.95, 1.66 }, .{ 0.13, 0.13, 0.13 }, gold);
         for ([_]f32{ 1.27, -1.27 }) |a| s.full(root, .box, .{ @sin(a) * 1.5, 1.2, @cos(a) * 1.5 }, .{ 0, a, 0 }, .{ 0.65, 0.65, 0.16 }, amber, .glow);
-        s.part(root, .cone, .{ 0, 1.6, 0 }, .{ 4.7, 2.1, 4.7 }, roof_red);
-        s.part(root, .cone, .{ 0, 2.6, 0 }, .{ 2.9, 1.8, 2.9 }, rl.colorLerp(roof_red, amber, 0.25));
+        s.part(root, .cone, .{ 0, 1.6, 0 }, .{ 4.7, 2.1, 4.7 }, roof);
+        s.part(root, .cone, .{ 0, 2.6, 0 }, .{ 2.9, 1.8, 2.9 }, rl.colorLerp(roof, amber, 0.25));
         if (!warm) s.bare(root, .cone, .{ 0, 3.25, 0 }, .{ 2, 1.25, 2 }, snow);
         s.glow(root, .ball, .{ 0, 4.55, 0 }, .{ 0.38, 0.62 + 0.07 * @sin(s.time * 11), 0.38 }, amber);
     }
 
-    fn lodge(s: *Scene, root: M, level: u8, warm: bool) void {
+    fn sawmill(s: *Scene, root: M, level: u8, warm: bool) void {
         s.part(root, .box, .{ 0, 0.15, 0 }, .{ 4, 0.3, 3.2 }, stone);
         s.part(root, .box, .{ 0, 1.1, 0 }, .{ 3.3, 1.7, 2.4 }, dark_wood);
         for (0..4) |i| {
@@ -365,17 +410,18 @@ pub const Scene = struct {
             if (!warm) s.full(root, .box, .{ side * 1, 2.95, 0 }, .{ 0, 0, -side * 0.72 }, .{ 2.2, 0.2, 3.5 }, snow, .bare);
         }
         s.log(root, .{ 0, 3.65, 0 }, std.math.pi / 2.0, 4, 0.34);
-        s.full(root, .tube, .{ 0, 2.45, 1.5 }, .{ std.math.pi / 2.0, 0, 0 }, .{ 1.1, 0.2, 1.1 }, pale_wood, .outlined);
-        s.full(root, .box, .{ 0, 2.4, 1.68 }, .{ 0, 0, 0.6 }, .{ 0.12, 0.8, 0.1 }, dark_wood, .outlined);
-        s.full(root, .box, .{ -0.15, 2.68, 1.7 }, .{ 0, 0, 0.6 }, .{ 0.45, 0.3, 0.1 }, stone, .outlined);
-        for (0..@as(usize, level) * 2) |i| {
-            const row: f32 = @floatFromInt(i / 3);
-            const col: f32 = @floatFromInt(i % 3);
-            s.log(root, .{ 2.4 + (col - 1) * 0.42, 0.25 + row * 0.38, 0.2 }, std.math.pi / 2.0, 1.7, 0.42);
-        }
+        if (level > 1) s.engine(root, level);
     }
 
-    fn quarry(s: *Scene, root: M, level: u8) void {
+    /// Boiler and chimney that mark a station running without hands.
+    fn engine(s: *Scene, root: M, level: u8) void {
+        s.full(root, .tube, .{ -2.3, 0.75, -0.6 }, .{ std.math.pi / 2.0, 0, 0 }, .{ 1.2, 1.9, 1.2 }, copper, .outlined);
+        s.part(root, .tube, .{ -2.3, 1.9, -1 }, .{ 0.4, 1.6, 0.4 }, dark_stone);
+        s.glow(root, .ball, .{ -2.3, 0.75, 0.38 }, .{ 0.5, 0.5, 0.2 }, if (level > 2) gold else ember);
+        s.smoke(root, 2.7, 3);
+    }
+
+    fn mason(s: *Scene, root: M, level: u8) void {
         s.part(root, .tube, .{ 0, 0.5, 0 }, .{ 4, 1, 4 }, dark_stone);
         s.part(root, .tube, .{ 0, 1.3, -0.2 }, .{ 3, 0.9, 3 }, stone);
         s.part(root, .box, .{ 0, 0.8, 1.6 }, .{ 1.3, 1.5, 0.8 }, rgb(70, 60, 74));
@@ -386,14 +432,15 @@ pub const Scene = struct {
         const sway = @sin(s.time * 1.4) * 0.12;
         s.part(root, .tube, .{ 1.6 + sway * 0.5, 3.5, -0.4 }, .{ 0.07, 1.2, 0.07 }, dark_wood);
         s.part(root, .ball, .{ 1.6 + sway, 2.75, -0.4 }, .{ 0.8, 0.7, 0.8 }, ice);
+        if (level > 1) s.engine(root, level);
         for (0..@as(usize, level) * 2) |i| {
             const a = 0.7 + @as(f32, @floatFromInt(i)) * 0.95;
             s.full(root, .cone, .{ @sin(a) * 1.9, 0.6, @cos(a) * 1.9 }, .{ @cos(a) * 0.4, 0, -@sin(a) * 0.4 }, .{ 0.6, 1.3, 0.6 }, ice, .outlined);
         }
     }
 
-    /// An open workshop under a striped awning.
-    fn yard(s: *Scene, root: M, level: u8) void {
+    /// An open store under a striped awning.
+    fn warehouse(s: *Scene, root: M, level: u8) void {
         s.part(root, .box, .{ 0, 0.12, 0 }, .{ 4, 0.24, 3.4 }, pale_wood);
         for ([_][2]f32{ .{ -1.7, -1.3 }, .{ 1.7, -1.3 }, .{ -1.7, 1.3 }, .{ 1.7, 1.3 } }) |c| s.part(root, .tube, .{ c[0], 1.4, c[1] }, .{ 0.32, 2.6, 0.32 }, wood);
         s.part(root, .box, .{ 0, 0.85, -0.5 }, .{ 2.2, 0.25, 1.1 }, wood);
@@ -406,7 +453,7 @@ pub const Scene = struct {
             s.full(root, .box, .{ x, 2.95, 0 }, .{ 0.2, 0, 0 }, .{ 0.75, 0.26, 4 }, if (i % 2 == 0) gold else snow, .outlined);
         }
         for (0..level) |i| {
-            const x = if (i == 0) @as(f32, -1.7) else 1.7;
+            const x = (@as(f32, @floatFromInt(i)) - 1) * 1.7;
             s.part(root, .tube, .{ x, 3.6, -1.3 }, .{ 0.12, 1.6, 0.12 }, dark_wood);
             s.part(root, .box, .{ x + 0.45, 4.1 + 0.05 * @sin(s.time * 5), -1.3 }, .{ 0.8, 0.5, 0.08 }, roof_red);
         }
@@ -487,24 +534,71 @@ pub const Scene = struct {
 
     fn depot(s: *Scene, w: *const game.World) void {
         if (!s.visible(game.drop_pos)) return;
+        if (w.levelOf(.warehouse) == 0) return;
         s.tile(game.drop_pos, snow);
-        for ([_]game.Resource{ .wood, .stone }) |r| {
+        for ([_]game.Item{ .log, .rock, .root, .plank, .block }) |r| {
             const root = place(game.pilePos(r), 0);
-            s.part(root, .box, .{ 0, 0.1, 0 }, .{ 3.1, 0.2, 2.8 }, pale_wood);
-            for ([_]f32{ -1.55, 1.55 }) |x| s.part(root, .box, .{ x, 0.45, 0 }, .{ 0.18, 0.9, 2.8 }, wood);
-            var left = @min(24, (w.stock[@backingInt(r)] + 1) / 2);
-            var row: usize = 0;
-            while (left > 0) : (row += 1) {
-                const wide: usize = if (r == .wood) 6 - @min(row, 5) else 9;
-                for (0..@min(left, wide)) |i| {
-                    const x: f32 = @floatFromInt(if (r == .wood) i else i % 3);
-                    const y = 0.42 + @as(f32, @floatFromInt(row)) * 0.4;
-                    if (r == .wood) {
-                        s.log(root, .{ (x - @as(f32, @floatFromInt(wide - 1)) / 2) * 0.46, y, 0 }, std.math.pi / 2.0, 2.3, 0.44);
-                    } else s.item(root, .stone, .{ (x - 1) * 0.85, y, (@as(f32, @floatFromInt(i / 3)) - 1) * 0.8 }, 1.3);
-                }
-                left -= @min(left, wide);
+            s.part(root, .box, .{ 0, 0.1, 0 }, .{ 2.9, 0.2, 2.6 }, pale_wood);
+            for ([_]f32{ -1.45, 1.45 }) |x| s.part(root, .box, .{ x, 0.4, 0 }, .{ 0.16, 0.8, 2.6 }, wood);
+            s.stack(root, r, @min(27, (w.stock.get(r) + 1) / 2));
+        }
+    }
+
+    /// Goods piled three by three on a pallet or tray.
+    fn stack(s: *Scene, root: M, i: game.Item, count: usize) void {
+        for (0..count) |n| {
+            const x: f32 = @floatFromInt(n % 3);
+            const z: f32 = @floatFromInt(n / 3 % 3);
+            const y = 0.4 + @as(f32, @floatFromInt(n / 9)) * 0.36;
+            s.item(root, i, .{ (x - 1) * 0.82, y, (z - 1) * 0.72 }, 0.85);
+        }
+    }
+
+    fn station(s: *Scene, st: game.Station, level: u8) void {
+        for ([_]V{ st.inPos(), st.outPos() }, [_]game.Item{ st.takes, st.makes }, [_]u16{ st.in, st.out }, [_]C{ teal, gold }) |at, i, count, rim| {
+            const root = place(at, 0);
+            s.part(root, .box, .{ 0, 0.12, 0 }, .{ 2.7, 0.24, 2.4 }, wood);
+            for ([_]f32{ -1.25, 1.25 }) |z| s.bare(root, .box, .{ 0, 0.26, z * 0.92 }, .{ 2.7, 0.12, 0.14 }, rim);
+            s.stack(root, i, count);
+        }
+        const bench = place(st.benchPos(), 0);
+        if (st.kind == .kettle) return;
+        s.part(bench, .box, .{ 0, 0.55, -0.75 }, .{ 2.2, 0.9, 0.7 }, pale_wood);
+        const spin = if (st.running) s.time * 12 else 0;
+        const blade = M.rotateZ(spin).multiply(M.translate(0, 1.05, -0.75)).multiply(bench);
+        if (st.kind == .sawmill) {
+            s.full(blade, .tube, .{ 0, 0, 0 }, .{ std.math.pi / 2.0, 0, 0 }, .{ 1.15, 0.12, 1.15 }, snow, .outlined);
+            for (0..6) |i| {
+                const a = @as(f32, @floatFromInt(i)) * std.math.tau / 6;
+                s.full(blade, .cone, .{ @cos(a) * 0.5, @sin(a) * 0.5, 0 }, .{ 0, 0, a - std.math.pi / 2.0 }, .{ 0.24, 0.26, 0.12 }, stone, .outlined);
             }
+        } else s.item(bench, .block, .{ 0, 1.2, -0.75 }, 1.2);
+        if (st.running) s.burst(bench, 1.1, @mod(s.time * 2.2, 1), itemColor(st.makes), 5);
+        // A pulsing ring calls for someone to work the bench.
+        if (level > 1 or st.running or !st.canWork()) return;
+        const wide = 1.9 + 0.25 * @sin(s.time * 5);
+        s.full(bench, .tube, .{ 0, 0.04, 0.15 }, .{ 0, 0, 0 }, .{ wide, 0.02, wide }, rl.fade(amber, 0.7), .flat);
+    }
+
+    /// A cable between two posts with goods swinging along it.
+    fn ropeway(s: *Scene, from: V, to: V, i: game.Item) void {
+        const span = to.sub(from);
+        const len = span.len();
+        const yaw = std.math.atan2(span.x, span.y);
+        const high = 3.6;
+        for ([_]V{ from, to }) |end| {
+            const post = place(end.add(.{ .x = 1.55, .y = -1.2 }), 0);
+            s.part(post, .tube, .{ 0, high / 2.0, 0 }, .{ 0.24, high, 0.24 }, dark_wood);
+        }
+        const root = place(from.add(span.mul(0.5)).add(.{ .x = 1.55, .y = -1.2 }), yaw);
+        s.full(root, .tube, .{ 0, high, 0 }, .{ std.math.pi / 2.0, 0, 0 }, .{ 0.05, len, 0.05 }, ink, .bare);
+        const count: usize = @intFromFloat(@max(2, len / 5));
+        for (0..count) |n| {
+            const t = @mod(s.time * 0.09 + @as(f32, @floatFromInt(n)) / @as(f32, @floatFromInt(count)), 1);
+            const z = (t - 0.5) * len;
+            s.part(root, .tube, .{ 0, high - 0.3, z }, .{ 0.06, 0.6, 0.06 }, dark_wood);
+            s.part(root, .box, .{ 0, high - 0.75, z }, .{ 0.8, 0.32, 0.7 }, copper);
+            s.item(root, i, .{ 0, high - 0.5, z }, 0.75);
         }
     }
 
@@ -514,22 +608,32 @@ pub const Scene = struct {
         s.bare(turned, .tube, .{ 0, 0, 0 }, .{ thick * 0.72, len + 0.06, thick * 0.72 }, pale_wood);
     }
 
-    fn item(s: *Scene, root: M, r: game.Resource, at: [3]f32, size: f32) void {
-        switch (r) {
-            .wood => s.log(root, at, 0, size * 0.95, size * 0.32),
-            .stone => s.part(root, .ball, at, .{ size * 0.62, size * 0.46, size * 0.55 }, ice),
+    fn item(s: *Scene, root: M, i: game.Item, at: [3]f32, size: f32) void {
+        switch (i) {
+            .log => s.log(root, at, 0, size * 0.95, size * 0.32),
+            .rock => s.part(root, .ball, at, .{ size * 0.66, size * 0.5, size * 0.58 }, stone),
+            .root => {
+                s.part(root, .ball, at, .{ size * 0.5, size * 0.44, size * 0.5 }, itemColor(.root));
+                s.part(root, .cone, .{ at[0], at[1] + size * 0.16, at[2] }, .{ size * 0.2, size * 0.34, size * 0.2 }, leaf);
+            },
+            .plank => s.part(root, .box, at, .{ size * 0.95, size * 0.16, size * 0.42 }, itemColor(.plank)),
+            .block => s.part(root, .box, at, .{ size * 0.62, size * 0.36, size * 0.5 }, ice),
+            .soup => {
+                s.part(root, .ball, at, .{ size * 0.6, size * 0.4, size * 0.6 }, dark_wood);
+                s.glow(root, .tube, .{ at[0], at[1] + size * 0.14, at[2] }, .{ size * 0.5, size * 0.06, size * 0.5 }, itemColor(.soup));
+            },
         }
     }
 
     fn folk(s: *Scene, f: game.Folk) void {
         const coats = [_]C{ rgb(72, 176, 216), rgb(232, 104, 128), rgb(150, 122, 226), rgb(112, 196, 112), rgb(240, 150, 84) };
-        const load: [8]game.Resource = @splat(f.kind);
+        const load: [8]game.Item = @splat(f.kind);
         s.person(.{
             .pos = f.pos,
             .yaw = f.yaw,
             .walk = f.walk,
             .swing = if (f.working) f.timer else null,
-            .tool = f.kind,
+            .tool = if (f.job == .craft) .plank else f.kind,
             .coat = if (f.frozen) rgb(142, 178, 214) else coats[f.tint % coats.len],
             .hat = if (f.frozen) rgb(112, 148, 190) else jobColor(f.job),
             .lit = !f.frozen,
@@ -549,11 +653,12 @@ pub const Scene = struct {
         walk: f32,
         /// Progress through a tool swing, landing at 1; null when hands are free.
         swing: ?f32,
-        tool: game.Resource,
+        /// What is being worked, which decides the tool in hand.
+        tool: game.Item,
         coat: C,
         hat: C,
         lit: bool = true,
-        load: []const game.Resource,
+        load: []const game.Item,
         size: f32 = 1,
     };
 
@@ -599,16 +704,18 @@ pub const Scene = struct {
         }
     }
 
-    fn tool(s: *Scene, grip: M, kind: game.Resource) void {
+    fn tool(s: *Scene, grip: M, kind: game.Item) void {
         s.part(grip, .tube, .{ 0, -1.15, 0 }, .{ 0.15, 1.6, 0.15 }, pale_wood);
         switch (kind) {
-            .wood => {
+            .log => {
                 s.part(grip, .box, .{ 0, -1.75, -0.18 }, .{ 0.2, 0.42, 0.6 }, dark_stone);
                 s.part(grip, .box, .{ 0, -1.75, -0.55 }, .{ 0.12, 0.72, 0.24 }, snow);
             },
-            .stone => for ([_]f32{ -1, 1 }) |k| {
+            .rock => for ([_]f32{ -1, 1 }) |k| {
                 s.full(grip, .cone, .{ 0, -1.8, 0 }, .{ k * std.math.pi / 2.0 + 0.2 * k, 0, 0 }, .{ 0.28, 0.85, 0.28 }, stone, .outlined);
             },
+            .root => s.part(grip, .box, .{ 0, -2.05, 0 }, .{ 0.5, 0.65, 0.12 }, stone),
+            else => s.part(grip, .box, .{ 0, -1.7, 0 }, .{ 0.42, 0.42, 0.8 }, dark_stone),
         }
     }
 };

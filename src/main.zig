@@ -10,7 +10,7 @@ pub fn main() !void {
     rl.initWindow(1280, 800, game.title);
     defer rl.closeWindow();
     if (!rl.isWindowReady()) return error.WindowNotReady;
-    rl.setWindowMinSize(800, 560);
+    rl.setWindowMinSize(1100, 680);
     rl.setTargetFPS(60);
     rl.setExitKey(.null);
 

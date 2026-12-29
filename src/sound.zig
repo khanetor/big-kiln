@@ -55,7 +55,7 @@ pub const Sounds = struct {
             rl.setSoundPitch(sound, switch (e) {
                 // A fuller pack pops higher, so you can hear it filling up.
                 .pickup => 0.85 + 0.7 * fill,
-                .chop, .mine, .fell, .step, .deposit, .feed => 1 + jitter,
+                .chop, .mine, .dig, .craft, .fell, .step, .deposit, .feed => 1 + jitter,
                 else => 1,
             });
             rl.setSoundVolume(sound, loud * loud);
@@ -64,7 +64,8 @@ pub const Sounds = struct {
         const dark = w.darkness();
         const near_fire = std.math.clamp(1 - w.player.pos.len() / 24, 0, 1);
         loop(s.music, 0.4);
-        loop(s.wind, (0.22 + 0.4 * dark) * (1 - 0.7 * near_fire));
+        const storm = w.fury();
+        loop(s.wind, @max(storm, (0.22 + 0.4 * dark) * (1 - 0.7 * near_fire)));
         loop(s.fire, if (w.fuel > 0) 0.7 * near_fire else 0);
     }
 };
@@ -129,8 +130,8 @@ fn tune(out: []f32, notes: []const f32, step: f32, volume: f32) void {
 
 fn renderEffect(e: game.Event) []f32 {
     const out = clear(switch (e) {
-        .won, .lost => 2.2,
-        .build, .rescue, .nightfall, .dawn, .fell, .faint, .low_fuel => 1.3,
+        .won, .lost, .storm => 2.2,
+        .build, .rescue, .nightfall, .dawn, .fell, .faint, .low_fuel, .trouble, .supper => 1.3,
         else => 0.4,
     });
     switch (e) {
@@ -143,6 +144,22 @@ fn renderEffect(e: game.Event) []f32 {
             noise(out, 0, 0.03, 80, 0.95, 0.6);
             for ([_]f32{ 1730, 2790, 4120 }) |f| tone(out, 0, f, f, 0.35, 17, 0.2);
         },
+        .dig => {
+            noise(out, 0, 0.13, 26, 0.3, 1.2);
+            tone(out, 0, 130, 90, 0.12, 30, 0.4);
+        },
+        .craft => {
+            noise(out, 0, 0.16, 9, 0.8, 0.5);
+            tone(out, 0, 520, 340, 0.16, 12, 0.22);
+            tone(out, 0.17, 300, 260, 0.08, 40, 0.4);
+        },
+        .storm => {
+            noise(out, 0, 2.1, 1, 0.07, 3);
+            tone(out, 0, 150, 310, 1, 0.8, 0.2);
+            tone(out, 1, 310, 120, 1.1, 1.2, 0.2);
+        },
+        .trouble => tune(out, &.{ 392, 370, 294 }, 0.19, 0.36),
+        .supper => tune(out, &.{ 523, 659, 523, 784 }, 0.13, 0.26),
         .fell => {
             noise(out, 0, 0.45, 2, 0.12, 0.9);
             noise(out, 0.4, 0.6, 7, 0.25, 1.4);

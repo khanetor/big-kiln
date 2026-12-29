@@ -10,7 +10,7 @@ const panel_light = art.rgb(72, 86, 138);
 const groove = art.rgb(33, 38, 68);
 const quiet = art.rgb(188, 204, 236);
 const danger = art.rgb(255, 92, 84);
-const log_color = art.rgb(232, 158, 90);
+const purple = art.rgb(204, 140, 255);
 
 pub const Mode = enum { intro, play, pause, end };
 const Align = enum { left, center, right };
@@ -32,7 +32,7 @@ pub const Hud = struct {
     pub fn draw(h: Hud, w: *const game.World, camera: rl.Camera3D, mode: Mode, time: f32) void {
         const sw: f32 = @floatFromInt(rl.getScreenWidth());
         const sh: f32 = @floatFromInt(rl.getScreenHeight());
-        weather(sw, sh, time, w.darkness());
+        weather(sw, sh, time, w.darkness(), w.fury());
         if (mode != .intro) {
             frost(w, sw, sh);
             h.labels(w, camera, sw, sh);
@@ -42,13 +42,14 @@ pub const Hud = struct {
             h.stores(w, sw, time);
             h.kilnCard(w, sw);
             h.hint(w, sw, sh);
+            h.alerts(w, sw, time);
         }
         if (mode != .play) h.dialog(w, mode, sw, sh);
     }
 
     fn dayCard(h: Hud, w: *const game.World) void {
         var buf: [64]u8 = undefined;
-        card(14, 14, 196, 172);
+        card(14, 14, 196, 214);
         h.text(line(&buf, "DAY {d}", .{w.day()}), 30, 24, 24, art.snow, .left);
         const night = w.isNight();
         h.text(if (night) "NIGHT" else "DAY", 194, 28, 17, if (night) art.ice else art.amber, .right);
@@ -61,46 +62,101 @@ pub const Hud = struct {
             rl.drawCircleV(.{ .x = 38, .y = y + 9 }, 6, art.jobColor(job));
             h.text(switch (job) {
                 .rest => "Resting",
-                .chop => "Chopping",
-                .mine => "Mining",
+                .gather => "Gathering",
+                .haul => "Hauling",
+                .craft => "Crafting",
                 .stoke => "Stoking",
-                .build => "Building",
+                .sick => "Sick",
             }, 54, y, 16, quiet, .left);
-            h.text(line(&buf, "{d}", .{w.workers(job)}), 194, y, 16, art.snow, .right);
+            const count = w.workers(job);
+            h.text(line(&buf, "{d}", .{count}), 194, y, 16, if (job == .sick and count > 0) danger else art.snow, .right);
         }
+        if (w.stormIn() > 0) h.text(line(&buf, "Blizzard in {d}s", .{seconds(w.stormIn())}), 112, 203, 16, art.ice, .center);
     }
 
-    /// The pack and both piles, always at the top centre.
+    /// The pack and everything in store, always at the top centre.
     fn stores(h: Hud, w: *const game.World, sw: f32, time: f32) void {
         var buf: [64]u8 = undefined;
-        const x = sw / 2 - 215;
         const is_full = w.player.count >= w.capacity();
         const pulse = if (is_full) 0.5 + 0.5 * @sin(time * 9) else 0;
-        h.pill(x, "PACK", line(&buf, "{d}/{d}", .{ w.player.count, w.capacity() }), if (is_full) rl.colorLerp(danger, art.amber, pulse) else art.teal, ratio(w.player.count, w.capacity()));
-        h.pill(x + 148, "LOGS", line(&buf, "{d}", .{w.stock[0]}), log_color, @as(f32, @floatFromInt(w.stock[0])) / game.stock_cap);
-        h.pill(x + 296, "STONE", line(&buf, "{d}", .{w.stock[1]}), art.ice, @as(f32, @floatFromInt(w.stock[1])) / game.stock_cap);
-    }
+        card(224, 14, 122, 50);
+        h.text("PACK", 236, 21, 14, quiet, .left);
+        h.text(line(&buf, "{d}/{d}", .{ w.player.count, w.capacity() }), 334, 19, 17, art.snow, .right);
+        bar(236, 43, 98, 11, ratio(w.player.count, w.capacity()), if (is_full) rl.colorLerp(danger, art.amber, pulse) else art.teal);
 
-    fn pill(h: Hud, x: f32, name: [:0]const u8, value: [:0]const u8, color: C, fill: f32) void {
-        card(x, 14, 136, 54);
-        h.text(name, x + 14, 23, 14, quiet, .left);
-        h.text(value, x + 122, 20, 19, art.snow, .right);
-        bar(x + 14, 46, 108, 12, fill, color);
+        const step = (sw - 238 - 354) / 6;
+        for (game.items, 0..) |item, i| {
+            const x = 354 + step * @as(f32, @floatFromInt(i));
+            card(x, 14, step - 8, 50);
+            rl.drawCircleV(.{ .x = x + 14, .y = 28 }, 7, art.ink);
+            rl.drawCircleV(.{ .x = x + 14, .y = 28 }, 5, art.itemColor(item));
+            h.text(switch (item) {
+                .log => "LOGS",
+                .rock => "ROCK",
+                .root => "ROOTS",
+                .plank => "PLANKS",
+                .block => "BLOCKS",
+                .soup => "SOUP",
+            }, x + 24, 21, 13, quiet, .left);
+            // Finished goods still waiting at a station count too.
+            var count = w.stock.get(item);
+            for (w.stations) |s| {
+                if (s.makes == item) count += s.out;
+            }
+            const hungry = item == .soup and count < w.rescued();
+            const value = if (item == .soup) line(&buf, "{d} of {d}", .{ count, w.rescued() }) else line(&buf, "{d}", .{count});
+            h.text(value, x + (step - 8) / 2, 39, 19, if (hungry) danger else art.snow, .center);
+        }
     }
 
     fn kilnCard(h: Hud, w: *const game.World, sw: f32) void {
         var buf: [64]u8 = undefined;
         const x = sw - 224;
         const fuel = w.fuel / w.maxFuel();
-        card(x, 14, 210, 134);
+        card(x, 14, 210, 176);
         h.text(line(&buf, "KILN  LV {d}", .{w.kiln().level}), x + 16, 24, 19, art.snow, .left);
         h.text(line(&buf, "{d}%", .{percent(fuel)}), sw - 30, 26, 17, if (fuel < 0.25) danger else art.amber, .right);
         bar(x + 16, 50, 178, 14, fuel, if (fuel < 0.25) danger else art.amber);
         h.text("WARMTH", x + 16, 72, 16, art.snow, .left);
         h.text(line(&buf, "{d} C", .{@as(i32, @intFromFloat(w.temperature()))}), sw - 30, 72, 16, art.ice, .right);
         bar(x + 16, 95, 178, 14, w.player.warmth / 100, if (w.player.warmth < 35) danger else art.ice);
-        h.text(line(&buf, "FOLK {d}/{d}", .{ w.rescued(), w.folk.len }), x + 16, 117, 16, art.teal, .left);
-        h.text(line(&buf, "BEDS {d}", .{w.beds()}), sw - 30, 117, 16, if (w.beds() < w.rescued()) danger else quiet, .right);
+        h.text("SPIRIT", x + 16, 117, 16, art.snow, .left);
+        h.text(line(&buf, "{d}", .{@as(u32, @intFromFloat(w.spirit))}), sw - 30, 117, 16, if (w.spirit < 25) danger else purple, .right);
+        bar(x + 16, 139, 178, 14, w.spirit / 100, if (w.spirit < 25) danger else purple);
+        h.text(line(&buf, "FOLK {d}/{d}", .{ w.rescued(), w.folk.len }), x + 16, 161, 16, art.teal, .left);
+        h.text(line(&buf, "BEDS {d}", .{w.beds()}), sw - 30, 161, 16, if (w.beds() < w.rescued()) danger else quiet, .right);
+    }
+
+    /// Blizzard countdown and the latest announcement.
+    fn alerts(h: Hud, w: *const game.World, sw: f32, time: f32) void {
+        var buf: [64]u8 = undefined;
+        const raging = w.stormIn() <= 0;
+        if (raging or w.stormIn() < game.storm_warning) {
+            const message = if (raging)
+                line(&buf, "BLIZZARD!  {d}s left", .{seconds(w.stormLeft())})
+            else
+                line(&buf, "Blizzard hits in {d}s. Stock the kiln!", .{seconds(w.stormIn())});
+            h.text(message, sw / 2, 78, 27 + 1.5 * @sin(time * 6), if (raging) art.ice else art.amber, .center);
+        }
+        if (w.news == .none or w.news_age > 6) return;
+        const bad = switch (w.news) {
+            .fed, .healed, .storm_over => false,
+            else => true,
+        };
+        h.text(switch (w.news) {
+            .none => "",
+            .storm_coming => "A blizzard is on its way. Everyone will need the light",
+            .storm_here => "The blizzard is here. The kiln burns twice as fast",
+            .storm_over => "The blizzard has passed. Spirits lift",
+            .last_storm => "The last and longest blizzard is coming. Survive it to win",
+            .fed => "Everyone had soup tonight",
+            .hungry => "Not enough soup. Hungry folk work slowly",
+            .no_beds => "Someone fell ill sleeping outside. Build more huts",
+            .ill => "Someone fell ill from hunger or cold",
+            .healed => "Someone has recovered",
+            .refrozen => "Someone froze over again",
+            .spirit_low => "The folk are losing heart. Feed, house and warm them",
+        }, sw / 2, 116, 21, if (bad) danger else art.teal, .center);
     }
 
     fn hint(h: Hud, w: *const game.World, sw: f32, sh: f32) void {
@@ -149,19 +205,49 @@ pub const Hud = struct {
             if (!w.padVisible(p) or p.done()) continue;
             const at = project(p.pos, 0.2, camera);
             if (!inside(at, sw, sh)) continue;
-            h.text(if (p.level > 0) line(&buf, "{s} {d}", .{ padName(p.kind), p.level + 1 }) else padName(p.kind), at.x, at.y - 23, 17, art.snow, .center);
-            const wood = p.cost(.wood) > 0;
-            const stone = p.cost(.stone) > 0;
-            if (wood) h.price(at.x - @as(f32, if (stone) 29 else 0), at.y + 6, p.need(.wood), log_color);
-            if (stone) h.price(at.x + 29, at.y + 6, p.need(.stone), art.ice);
+            const missing = w.missing(p);
+            h.text(if (p.level > 0) line(&buf, "{s} {d}", .{ padName(p.kind), p.level + 1 }) else padName(p.kind), at.x, at.y - 23, 17, if (missing == null) art.snow else quiet, .center);
+            if (missing) |need| {
+                const message = if (need.kind == .hut and need.level > 1)
+                    line(&buf, "NEEDS {d} HUTS", .{need.level})
+                else if (need.level > 1)
+                    line(&buf, "NEEDS {s} {d}", .{ padName(need.kind), need.level })
+                else
+                    line(&buf, "NEEDS {s}", .{padName(need.kind)});
+                h.text(message, at.x, at.y + 3, 14, danger, .center);
+                continue;
+            }
+            var kinds: f32 = 0;
+            for (game.items) |i| {
+                if (p.cost().get(i) > 0) kinds += 1;
+            }
+            var x = at.x - (kinds - 1) * 29;
+            for (game.items) |i| {
+                if (p.cost().get(i) == 0) continue;
+                h.price(x, at.y + 6, p.need(i), art.itemColor(i));
+                x += 58;
+            }
         }
-        const drop = project(game.drop_pos, 0.2, camera);
-        if (inside(drop, sw, sh)) h.text("DROP OFF", drop.x, drop.y - 10, 17, art.snow, .center);
+        for (w.stations) |s| {
+            if (w.levelOf(s.kind) == 0) continue;
+            h.trayLabel(project(s.inPos(), 1.4, camera), "IN", s.in, sw, sh);
+            h.trayLabel(project(s.outPos(), 1.4, camera), if (s.makes == .soup) "SOUP" else "OUT", s.out, sw, sh);
+        }
+        if (w.levelOf(.warehouse) > 0) {
+            const drop = project(game.drop_pos, 0.2, camera);
+            if (inside(drop, sw, sh)) h.text("DROP OFF", drop.x, drop.y - 10, 17, art.snow, .center);
+        }
         for (w.folk) |f| {
             if (!f.frozen or f.thaw == 0) continue;
             const at = project(f.pos, 3.9, camera);
             bar(at.x - 34, at.y, 68, 14, f.thaw / game.thaw_time, art.amber);
         }
+    }
+
+    fn trayLabel(h: Hud, at: V, name: [:0]const u8, n: u16, sw: f32, sh: f32) void {
+        if (!inside(at, sw, sh)) return;
+        var buf: [32]u8 = undefined;
+        h.text(line(&buf, "{s} {d}", .{ name, n }), at.x, at.y - 16, 15, if (n >= game.tray_cap) art.amber else art.snow, .center);
     }
 
     /// What is still missing, counting down to zero.
@@ -179,16 +265,16 @@ pub const Hud = struct {
         card(x - 310, y - 185, 620, 370);
         const end = mode == .end;
         const won = w.phase == .won;
-        h.text(if (mode == .pause) "Paused" else if (!end) game.title else if (won) "Settlement saved!" else "The fire went out", x, y - 160, 54, if (end and !won) danger else art.amber, .center);
+        h.text(if (mode == .pause) "Paused" else if (!end) game.title else if (won) "Settlement saved!" else if (w.defeat == .cold) "The cold won" else "The folk gave up", x, y - 160, 54, if (end and !won) danger else art.amber, .center);
         if (end) {
             var buf: [96]u8 = undefined;
             h.text(line(&buf, "Day {d}     Folk {d}/{d}     Kiln {d}/{d}", .{ w.day(), w.rescued(), w.folk.len, w.kiln().level, game.max_kiln_level }), x, y - 62, 24, art.snow, .center);
-            h.text(if (won) "Everyone made it home, and they can run it without you." else "Keep logs coming to the kiln, especially at night.", x, y - 10, 20, quiet, .center);
+            h.text(if (won) "You outlasted the last blizzard with everyone alive." else if (w.defeat == .cold) "Keep logs coming to the kiln, and never stray far without it." else "Spirit ran out. Soup, beds and a warm kiln keep it up.", x, y - 10, 20, quiet, .center);
         } else for ([_][:0]const u8{
-            "Walk up to trees and rocks to gather.",
-            "Feed the kiln. Its heat turns snow into meadow.",
-            "Thaw frozen folk and they get to work right away.",
-            "Stand on a platform to build. The yard builds for you.",
+            "Logs must be cut into planks before you can build with them.",
+            "Carry goods from store to station to building site.",
+            "Folk need heat, soup every night, and a bed.",
+            "Blizzards are coming. Survive the last one to win.",
         }, 0..) |tip, i| h.text(tip, x, y - 78 + @as(f32, @floatFromInt(i)) * 33, 21, art.snow, .center);
         if (!end) h.text("WASD move     Wheel zoom     P pause     M sound", x, y + 72, 17, quiet, .center);
         h.text(if (mode == .intro) "ENTER to start" else if (mode == .pause) "ENTER to resume" else if (won) "ENTER to keep going     R for a new map" else "ENTER to try again", x, y + 122, 27, art.teal, .center);
@@ -216,10 +302,14 @@ fn padName(kind: game.PadKind) [:0]const u8 {
     return switch (kind) {
         .kiln => "KILN",
         .hut => "HUT",
-        .lodge => "LODGE",
-        .quarry => "QUARRY",
-        .yard => "YARD",
-        .kettle => "SOUP",
+        .warehouse => "WAREHOUSE",
+        .sawmill => "SAWMILL",
+        .mason => "MASON",
+        .kettle => "KETTLE",
+        .infirmary => "INFIRMARY",
+        .rope_saw => "LOG ROPEWAY",
+        .rope_mason => "ROCK ROPEWAY",
+        .rope_food => "ROOT ROPEWAY",
         .lantern => "LANTERN",
         .pack => "PACK",
         .axe => "AXE",
@@ -246,15 +336,18 @@ fn frost(w: *const game.World, sw: f32, sh: f32) void {
     rl.drawRectangleGradientEx(.{ .x = 0, .y = sh - deep, .width = sw, .height = deep }, off, on, on, off);
 }
 
-fn weather(sw: f32, sh: f32, time: f32, dark: f32) void {
+fn weather(sw: f32, sh: f32, time: f32, dark: f32, fury: f32) void {
+    if (fury > 0) rl.drawRectangleV(.{ .x = 0, .y = 0 }, .{ .x = sw, .y = sh }, rl.fade(art.rgb(214, 232, 255), 0.34 * fury));
     var rng: std.Random.DefaultPrng = .init(17);
     const r = rng.random();
-    for (0..110) |_| {
+    for (0..110 + @as(usize, @intFromFloat(520 * fury))) |i| {
         const a = r.float(f32);
-        const speed = 18 + 50 * r.float(f32);
+        const gale: f32 = if (i < 110) 1 else 14;
+        const speed = (18 + 50 * r.float(f32)) * gale;
         const x = @mod(a * sw + time * speed, sw);
-        const y = @mod(r.float(f32) * sh + time * speed * 0.8, sh);
-        rl.drawCircleV(.{ .x = x, .y = y }, 1 + a * 2, rl.fade(art.snow, 0.35 + dark * 0.2));
+        const y = @mod(r.float(f32) * sh + time * speed * (if (i < 110) @as(f32, 0.8) else 0.35), sh);
+        const color = rl.fade(art.snow, 0.35 + dark * 0.2);
+        if (i < 110) rl.drawCircleV(.{ .x = x, .y = y }, 1 + a * 2, color) else rl.drawLineEx(.{ .x = x, .y = y }, .{ .x = x + 16 + a * 18, .y = y + 7 }, 1.5 + a * 2, color);
     }
 }
 
@@ -264,7 +357,7 @@ fn project(pos: game.Vec2, h: f32, cam: rl.Camera3D) V {
 
 fn inside(p: V, sw: f32, sh: f32) bool {
     if (p.y < 96 or p.y > sh - 96 or p.x < 30 or p.x > sw - 30) return false;
-    return p.y > 215 or (p.x > 250 and p.x < sw - 265);
+    return p.y > 255 or (p.x > 250 and p.x < sw - 265);
 }
 
 fn card(x: f32, y: f32, w: f32, h: f32) void {
@@ -289,6 +382,10 @@ fn line(buf: []u8, comptime fmt: []const u8, args: anytype) [:0]const u8 {
 
 fn ratio(a: usize, b: usize) f32 {
     return @as(f32, @floatFromInt(a)) / @as(f32, @floatFromInt(b));
+}
+
+fn seconds(v: f32) u32 {
+    return @intFromFloat(@ceil(@max(0, v)));
 }
 
 fn percent(v: f32) u32 {
