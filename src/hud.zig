@@ -115,6 +115,7 @@ fn padName(kind: game.PadKind) [:0]const u8 {
         .hut => "HUT",
         .lodge => "LODGE",
         .quarry => "QUARRY",
+        .yard => "YARD",
         .kettle => "SOUP KETTLE",
         .lantern => "LANTERN",
         .pack => "PACK",

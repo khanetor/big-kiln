@@ -12,7 +12,10 @@ pub const max_load = 32;
 const kiln_feed_radius: f32 = 4.2;
 const log_fuel: f32 = 8;
 const transfer_period: f32 = 0.07;
-const folk_load = 3;
+/// Folk stop gathering a resource once the pile is this big.
+const stock_cap = 150;
+/// Haulers leave this many logs behind so the kiln never competes with construction.
+const wood_reserve = 8;
 
 pub const Vec2 = struct {
     x: f32 = 0,
@@ -40,6 +43,10 @@ pub const Vec2 = struct {
 };
 
 pub const Resource = enum { wood, stone };
+const resources = [_]Resource{ .wood, .stone };
+
+/// Things worth hearing. The value kept per event is how loud it is at the player.
+pub const Event = enum { chop, mine, fell, pickup, full, deposit, feed, build, rescue, step, faint, nightfall, dawn, low_fuel, won, lost };
 
 pub const Node = struct {
     pos: Vec2,
@@ -48,13 +55,18 @@ pub const Node = struct {
     hp: f32,
     respawn: f32 = 0,
     shake: f32 = 0,
+    /// Direction it topples in, away from whoever struck it.
+    fall: f32 = 0,
 
     pub fn alive(n: Node) bool {
         return n.hp > 0;
     }
+    pub fn deadFor(n: Node) f32 {
+        return respawnTime(n.kind) - n.respawn;
+    }
 };
 
-pub const PadKind = enum { kiln, hut, lodge, quarry, kettle, lantern, pack, axe, cloak };
+pub const PadKind = enum { kiln, hut, lodge, quarry, yard, kettle, lantern, pack, axe, cloak };
 
 pub const Pad = struct {
     kind: PadKind,
@@ -81,9 +93,15 @@ pub const Pad = struct {
     pub fn built(p: Pad) bool {
         return p.level > 0;
     }
+    /// Lower goes first: new buildings, then the kiln, then upgrades.
+    fn priority(p: Pad) u32 {
+        if (p.kind == .kiln) return 1000;
+        const total = p.cost(.wood) + p.cost(.stone);
+        return if (p.level > 0) 2000 + @as(u32, total) else total;
+    }
 };
 
-pub const Job = enum { none, cutter, miner, stoker };
+pub const Job = enum { rest, chop, mine, stoke, build };
 
 pub const Folk = struct {
     pos: Vec2,
@@ -91,8 +109,9 @@ pub const Folk = struct {
     frozen: bool = true,
     thaw: f32 = 0,
     chill: f32 = 0,
-    job: Job = .none,
-    target: ?usize = null,
+    job: Job = .rest,
+    /// A node index when gathering, a pad index when building.
+    target: usize = 0,
     timer: f32 = 0,
     carrying: u8 = 0,
     kind: Resource = .wood,
@@ -131,11 +150,12 @@ pub const stone_pile: Vec2 = .{ .x = 12, .y = 8 };
 const pads_init = [_]Pad{
     .{ .kind = .kiln, .pos = .{ .x = 6.6, .y = 1.5 }, .unlock = 1, .wood = 10, .stone = 0, .level = 1, .max_level = max_kiln_level },
     .{ .kind = .hut, .pos = .{ .x = -8, .y = -3 }, .unlock = 1, .wood = 8, .stone = 0 },
-    .{ .kind = .lodge, .pos = .{ .x = 9, .y = -3 }, .unlock = 2, .wood = 14, .stone = 0 },
+    .{ .kind = .lodge, .pos = .{ .x = 9, .y = -3 }, .unlock = 2, .wood = 14, .stone = 0, .max_level = 3 },
     .{ .kind = .pack, .pos = .{ .x = -6, .y = 7 }, .unlock = 2, .wood = 8, .stone = 0, .max_level = 4 },
     .{ .kind = .axe, .pos = .{ .x = -10, .y = 5 }, .unlock = 2, .wood = 6, .stone = 4, .max_level = 4 },
     .{ .kind = .hut, .pos = .{ .x = -13, .y = -1 }, .unlock = 3, .wood = 16, .stone = 6 },
-    .{ .kind = .quarry, .pos = .{ .x = 14, .y = 1 }, .unlock = 3, .wood = 18, .stone = 8 },
+    .{ .kind = .quarry, .pos = .{ .x = 14, .y = 1 }, .unlock = 3, .wood = 18, .stone = 8, .max_level = 3 },
+    .{ .kind = .yard, .pos = .{ .x = -1, .y = -12 }, .unlock = 3, .wood = 16, .stone = 10, .max_level = 2 },
     .{ .kind = .lantern, .pos = .{ .x = 30, .y = 8 }, .unlock = 2, .wood = 8, .stone = 4 },
     .{ .kind = .cloak, .pos = .{ .x = -10, .y = 10 }, .unlock = 3, .wood = 8, .stone = 8, .max_level = 3 },
     .{ .kind = .lantern, .pos = .{ .x = -31, .y = -14 }, .unlock = 3, .wood = 12, .stone = 8 },
@@ -167,6 +187,8 @@ pub const World = struct {
     transfer: f32 = 0,
     phase: Phase = .playing,
     fainted: f32 = 0,
+    won: bool = false,
+    loud: std.EnumArray(Event, f32) = .initFill(0),
 
     pub fn init(seed: u64) World {
         var w: World = .{ .rng = .init(seed) };
@@ -283,24 +305,34 @@ pub const World = struct {
         w.fainted = @max(0, w.fainted - dt);
         if (w.phase != .playing) return;
 
+        const was_night = w.isNight();
+        const was_low = w.fuel < w.maxFuel() * 0.25;
         w.time += dt;
         const level: f32 = @floatFromInt(w.kiln().level);
         w.fuel = @max(0, w.fuel - dt * (0.5 + 0.12 * level) * (1 + w.darkness()));
+        if (w.isNight() != was_night) w.emit(if (was_night) .dawn else .nightfall, w.player.pos);
+        if (!was_low and w.fuel < w.maxFuel() * 0.25) w.emit(.low_fuel, w.player.pos);
 
         w.updateNodes(dt);
         w.updatePlayer(move, dt);
         for (&w.folk) |*f| w.updateFolk(f, dt);
-        w.assignJobs();
         w.checkEnd();
     }
 
     fn checkEnd(w: *World) void {
-        if (w.kiln().done() and w.rescued() == w.folk.len) w.phase = .won;
+        if (w.won or !w.kiln().done() or w.rescued() < w.folk.len) return;
+        w.won = true;
+        w.phase = .won;
+        w.emit(.won, w.player.pos);
+    }
+
+    fn emit(w: *World, e: Event, pos: Vec2) void {
+        w.loud.set(e, @max(w.loud.get(e), 1 - pos.dist(w.player.pos) / 26));
     }
 
     fn updateNodes(w: *World, dt: f32) void {
         for (&w.nodes) |*n| {
-            n.shake = @max(0, n.shake - dt * 4);
+            n.shake = @max(0, n.shake - dt * 2.2);
             if (n.alive()) continue;
             n.respawn -= dt;
             if (n.respawn <= 0) n.hp = nodeHp(n.kind);
@@ -314,7 +346,9 @@ pub const World = struct {
             const dir = move.norm();
             p.pos = p.pos.add(dir.mul(7.5 * strength * dt));
             p.yaw = turn(p.yaw, std.math.atan2(dir.x, dir.y), dt * 12);
+            const stride = @floor(p.walk / std.math.pi);
             p.walk += dt * 11 * strength;
+            if (@floor(p.walk / std.math.pi) != stride) w.emit(.step, p.pos);
         }
         p.pos = w.collide(p.pos, true);
 
@@ -327,10 +361,12 @@ pub const World = struct {
         if (p.warmth <= 0) {
             if (w.fuel <= 0) {
                 w.phase = .lost;
+                w.emit(.lost, p.pos);
                 return;
             }
             p.* = .{ .warmth = 50 };
             w.fainted = 3;
+            w.emit(.faint, p.pos);
         }
 
         w.gather(dt);
@@ -341,6 +377,7 @@ pub const World = struct {
             if (f.frozen and f.thaw >= thaw_time) {
                 f.frozen = false;
                 f.chill = 0;
+                w.emit(.rescue, f.pos);
             }
         }
     }
@@ -355,15 +392,36 @@ pub const World = struct {
         const to = node.pos.sub(p.pos);
         p.yaw = turn(p.yaw, std.math.atan2(to.x, to.y), dt * 10);
         const before = p.swing;
-        p.swing = @mod(p.swing + dt * 2.6, 1);
+        p.swing = @mod(p.swing + dt * 2, 1);
         if (p.swing >= before) return;
         const axe: f32 = @floatFromInt(w.levelOf(.axe));
-        if (hitNode(node, 1 + 0.6 * axe)) for (0..yield) |_| {
+        if (w.strike(node, 1.2 + 0.6 * axe, p.pos)) for (0..yield) |_| {
             if (p.count >= w.capacity()) break;
-            w.fly(node.kind, node.pos, 1, p.pos, 2);
-            p.load[p.count] = node.kind;
-            p.count += 1;
+            w.pickUp(node.kind, node.pos);
         };
+    }
+
+    fn pickUp(w: *World, r: Resource, from: Vec2) void {
+        const p = &w.player;
+        w.fly(r, from, 1, p.pos, 2);
+        p.load[p.count] = r;
+        p.count += 1;
+        w.emit(if (p.count == w.capacity()) .full else .pickup, p.pos);
+    }
+
+    /// Returns true when the node breaks.
+    fn strike(w: *World, n: *Node, damage: f32, from: Vec2) bool {
+        if (!n.alive()) return false;
+        w.emit(if (n.kind == .wood) .chop else .mine, n.pos);
+        n.shake = 1;
+        n.hp -= damage;
+        if (n.hp > 0) return false;
+        const away = n.pos.sub(from);
+        n.hp = 0;
+        n.respawn = respawnTime(n.kind);
+        n.fall = std.math.atan2(away.x, away.y);
+        w.emit(.fell, n.pos);
+        return true;
     }
 
     const yield = 3;
@@ -387,39 +445,44 @@ pub const World = struct {
         const p = &w.player;
         if (p.pos.len() < kiln_feed_radius and w.fuel + log_fuel <= w.maxFuel() and w.take(.wood, .{}, 1.5)) {
             w.fuel += log_fuel;
+            w.emit(.feed, p.pos);
             return true;
         }
         for (&w.pads) |*pad| {
             if (!w.padVisible(pad.*) or pad.done() or pad.pos.dist(p.pos) > pad_radius) continue;
-            for ([_]Resource{ .wood, .stone }) |r| {
+            for (resources) |r| {
                 if (pad.need(r) == 0 or !w.take(r, pad.pos, 0.2)) continue;
-                pad.paid[@backingInt(r)] += 1;
-                if (pad.need(.wood) == 0 and pad.need(.stone) == 0) {
-                    pad.level += 1;
-                    pad.paid = .{ 0, 0 };
-                    pad.age = 0;
-                    if (pad.kind == .kiln) w.fuel = @min(w.maxFuel(), w.fuel + 30);
-                }
+                w.pay(pad, r);
                 return true;
             }
         }
         if (p.pos.dist(drop_pos) < pad_radius) {
-            for ([_]Resource{ .wood, .stone }) |r| {
+            for (resources) |r| {
                 if (!w.take(r, pilePos(r), 1)) continue;
                 w.stock[@backingInt(r)] += 1;
+                w.emit(.deposit, p.pos);
                 return true;
             }
         }
-        for ([_]Resource{ .wood, .stone }) |r| {
+        for (resources) |r| {
             const pile = &w.stock[@backingInt(r)];
             if (pile.* == 0 or p.count >= w.capacity() or p.pos.dist(pilePos(r)) > pad_radius) continue;
             pile.* -= 1;
-            p.load[p.count] = r;
-            p.count += 1;
-            w.fly(r, pilePos(r), 1, p.pos, 2);
+            w.pickUp(r, pilePos(r));
             return true;
         }
         return false;
+    }
+
+    fn pay(w: *World, pad: *Pad, r: Resource) void {
+        w.emit(.deposit, pad.pos);
+        pad.paid[@backingInt(r)] += 1;
+        if (pad.need(.wood) > 0 or pad.need(.stone) > 0) return;
+        pad.level += 1;
+        pad.paid = .{ 0, 0 };
+        pad.age = 0;
+        w.emit(.build, pad.pos);
+        if (pad.kind == .kiln) w.fuel = @min(w.maxFuel(), w.fuel + 30);
     }
 
     fn take(w: *World, r: Resource, to: Vec2, to_h: f32) bool {
@@ -436,32 +499,89 @@ pub const World = struct {
         w.next_flight = (w.next_flight + 1) % w.flights.len;
     }
 
-    fn assignJobs(w: *World) void {
-        var free = [_]usize{ 3 * @as(usize, w.levelOf(.lodge)), 3 * @as(usize, w.levelOf(.quarry)) };
-        var bed = w.beds();
-        for (w.folk) |f| switch (f.job) {
-            .cutter => free[0] -|= 1,
-            .miner => free[1] -|= 1,
-            else => {},
-        };
-        for (&w.folk) |*f| {
-            if (f.frozen) continue;
-            if (bed == 0) {
-                f.job = .none;
-                continue;
-            }
-            bed -= 1;
-            if (f.job == .cutter or f.job == .miner) continue;
-            const slot: usize = if (free[0] > 0) 0 else 1;
-            if (free[slot] == 0) {
-                f.job = .stoker;
-                continue;
-            }
-            free[slot] -= 1;
-            f.job = if (slot == 0) .cutter else .miner;
-            f.target = null;
-            f.kind = if (slot == 0) .wood else .stone;
+    pub fn workers(w: *const World, job: Job) usize {
+        var n: usize = 0;
+        for (w.folk) |f| n += @intFromBool(!f.frozen and f.job == job);
+        return n;
+    }
+
+    fn folkLoad(w: *const World, r: Resource) u8 {
+        return 2 + w.levelOf(if (r == .wood) .lodge else .quarry);
+    }
+
+    /// Folk without a bed work slower, and hot soup speeds everyone up.
+    fn pace(w: *const World) f32 {
+        const rested = @min(1, @as(f32, @floatFromInt(w.beds())) / @as(f32, @floatFromInt(@max(1, w.rescued()))));
+        return (0.75 + 0.35 * rested) * (if (w.levelOf(.kettle) > 0) @as(f32, 1.35) else 1);
+    }
+
+    /// Picks whatever the settlement needs most: heat first, then construction, then the smaller pile.
+    fn pickJob(w: *World, f: *Folk) void {
+        const heat = w.fuel / w.maxFuel();
+        if (heat < 0.7 and w.stock[0] > 0 and w.workers(.stoke) < @as(usize, if (heat < 0.4) 3 else 1)) {
+            f.job = .stoke;
+            f.kind = .wood;
+            return;
         }
+        if (w.workers(.build) < 2 * @as(usize, w.levelOf(.yard))) if (w.nextDelivery()) |d| {
+            f.job = .build;
+            f.kind = d.kind;
+            f.target = d.pad;
+            return;
+        };
+        const mine_first = w.expected(.stone) < w.expected(.wood);
+        for ([_]Resource{ if (mine_first) .stone else .wood, if (mine_first) .wood else .stone }) |r| {
+            // Nothing costs stone before the kiln reaches level two.
+            if (w.expected(r) >= stock_cap or (r == .stone and w.kiln().level < 2)) continue;
+            f.target = w.freeNode(f, r) orelse continue;
+            f.job = if (r == .wood) .chop else .mine;
+            f.kind = r;
+            return;
+        }
+    }
+
+    fn expected(w: *const World, r: Resource) usize {
+        return w.stock[@backingInt(r)] + w.workers(if (r == .wood) .chop else .mine) * w.folkLoad(r);
+    }
+
+    fn freeNode(w: *const World, f: *const Folk, r: Resource) ?usize {
+        const near = pilePos(r).mul(0.5).add(f.pos.mul(0.5));
+        var best: ?usize = null;
+        var best_d: f32 = 45;
+        nodes: for (w.nodes, 0..) |n, i| {
+            const d = n.pos.dist(near);
+            if (!n.alive() or n.kind != r or d >= best_d or !w.safeToWork(n.pos)) continue;
+            for (w.folk) |o| if (o.target == i and (o.job == .chop or o.job == .mine)) continue :nodes;
+            best = i;
+            best_d = d;
+        }
+        return best;
+    }
+
+    /// At night folk only work inside the light, so more warmth means more night work.
+    fn safeToWork(w: *const World, pos: Vec2) bool {
+        return !w.isNight() or w.isWarm(pos);
+    }
+
+    const Delivery = struct { pad: usize, kind: Resource };
+
+    fn nextDelivery(w: *const World) ?Delivery {
+        var best: ?Delivery = null;
+        for (w.pads, 0..) |p, i| {
+            if (p.done() or !w.padVisible(p)) continue;
+            if (best) |b| if (p.priority() >= w.pads[b.pad].priority()) continue;
+            for (resources) |r| {
+                var coming: usize = 0;
+                for (w.folk) |f| {
+                    if (f.job == .build and f.target == i and f.kind == r) coming += @max(f.carrying, w.folkLoad(r));
+                }
+                const reserve: u32 = if (r == .wood) wood_reserve else 0;
+                if (p.need(r) <= coming or w.stock[@backingInt(r)] <= reserve) continue;
+                best = .{ .pad = i, .kind = r };
+                break;
+            }
+        }
+        return best;
     }
 
     fn updateFolk(w: *World, f: *Folk, dt: f32) void {
@@ -475,67 +595,79 @@ pub const World = struct {
             }
         } else f.chill = 0;
 
-        const hearth = ringSpot(f.tint, 5.4);
+        if (f.job == .rest) w.pickJob(f);
+        if (f.carrying > 0) return w.deliver(f, dt);
         switch (f.job) {
-            .none => _ = w.walkTo(f, hearth, 0.6, dt),
-            .stoker => w.stoke(f, hearth, dt),
-            .cutter, .miner => {
-                if (f.carrying > 0 and (f.carrying >= folk_load or w.isNight())) {
-                    w.deliver(f, dt);
-                } else if (w.isNight()) {
-                    f.target = null;
-                    _ = w.walkTo(f, hearth, 0.6, dt);
-                } else w.harvest(f, dt);
-            },
+            .rest => _ = w.walkTo(f, ringSpot(f.tint, 5.4), 0.6, dt),
+            .chop, .mine => w.harvest(f, dt),
+            .stoke, .build => w.collect(f, dt),
         }
     }
 
     fn harvest(w: *World, f: *Folk, dt: f32) void {
-        if (f.target == null or !w.nodes[f.target.?].alive()) {
-            f.target = w.nearestNode(f.pos.add(ringSpot(f.tint, 3)), f.kind, 45);
+        const node = &w.nodes[f.target];
+        if (!node.alive() or !w.safeToWork(node.pos)) {
+            f.job = .rest;
+            return;
         }
-        const node = &w.nodes[f.target orelse return];
         if (!w.walkTo(f, node.pos, 1.7, dt)) return;
         f.working = true;
+        const to = node.pos.sub(f.pos);
+        f.yaw = turn(f.yaw, std.math.atan2(to.x, to.y), dt * 8);
         const before = f.timer;
-        f.timer = @mod(f.timer + dt * 1.6, 1);
-        if (f.timer < before and hitNode(node, 1)) {
-            f.carrying = folk_load;
+        f.timer = @mod(f.timer + dt * 1.3 * w.pace(), 1);
+        if (f.timer < before and w.strike(node, 1, f.pos)) {
+            f.carrying = w.folkLoad(f.kind);
             w.fly(f.kind, node.pos, 1, f.pos, 2);
         }
     }
 
-    fn deliver(w: *World, f: *Folk, dt: f32) void {
-        const to_kiln = f.kind == .wood and w.fuel < w.maxFuel() * 0.55;
-        const goal: Vec2 = if (to_kiln) .{} else pilePos(f.kind);
-        if (!w.walkTo(f, goal, if (to_kiln) kiln_feed_radius else 1.8, dt)) return;
-        for (0..f.carrying) |_| {
-            w.fly(f.kind, f.pos, 1.6, goal, 1.2);
-            if (to_kiln) {
-                w.fuel = @min(w.maxFuel(), w.fuel + log_fuel);
-            } else w.stock[@backingInt(f.kind)] += 1;
+    /// Fetches goods from the pile for the kiln or a building site.
+    fn collect(w: *World, f: *Folk, dt: f32) void {
+        const pile = &w.stock[@backingInt(f.kind)];
+        const wanted: u32 = if (f.job == .build) w.pads[f.target].need(f.kind) else std.math.maxInt(u32);
+        if (pile.* == 0 or wanted == 0) {
+            f.job = .rest;
+            return;
         }
-        f.carrying = 0;
-        f.target = null;
+        if (!w.walkTo(f, pilePos(f.kind), 1.8, dt)) return;
+        f.carrying = @intCast(@min(w.folkLoad(f.kind), pile.*, wanted));
+        pile.* -= f.carrying;
     }
 
-    fn stoke(w: *World, f: *Folk, hearth: Vec2, dt: f32) void {
-        f.kind = .wood;
-        if (f.carrying > 0) {
-            w.deliver(f, dt);
-        } else if (w.fuel < w.maxFuel() * 0.55 and w.stock[0] > 0) {
-            if (!w.walkTo(f, wood_pile, 1.8, dt)) return;
-            f.carrying = @intCast(@min(folk_load, w.stock[0]));
-            w.stock[0] -= f.carrying;
-        } else _ = w.walkTo(f, hearth, 0.6, dt);
+    fn deliver(w: *World, f: *Folk, dt: f32) void {
+        const pad = &w.pads[f.target % w.pads.len];
+        const to_pad = f.job == .build and pad.need(f.kind) > 0 and !pad.done();
+        const to_kiln = f.job == .stoke or (f.job == .chop and w.fuel < w.maxFuel() * 0.55);
+        const goal: Vec2 = if (to_pad) pad.pos else if (to_kiln) .{} else pilePos(f.kind);
+        if (!w.walkTo(f, goal, if (to_kiln) kiln_feed_radius else 1.8, dt)) return;
+        while (f.carrying > 0) : (f.carrying -= 1) {
+            // The last item may finish the building; anything left over goes back to the pile.
+            if (to_pad and pad.need(f.kind) == 0) return;
+            w.fly(f.kind, f.pos, 1.6, goal, 1.2);
+            if (to_pad) {
+                const level = pad.level;
+                w.pay(pad, f.kind);
+                if (pad.level == level) continue;
+                f.carrying -= 1;
+                f.job = if (f.kind == .wood) .chop else .mine;
+                return;
+            } else if (to_kiln) {
+                w.fuel = @min(w.maxFuel(), w.fuel + log_fuel);
+                w.emit(.feed, f.pos);
+            } else {
+                w.stock[@backingInt(f.kind)] += 1;
+                w.emit(.deposit, f.pos);
+            }
+        }
+        f.job = .rest;
     }
 
     fn walkTo(w: *World, f: *Folk, goal: Vec2, reach: f32, dt: f32) bool {
         const to = goal.sub(f.pos);
         if (to.len() <= reach) return true;
-        const soup: f32 = if (w.levelOf(.kettle) > 0) 1.4 else 1;
         const dir = to.norm();
-        f.pos = w.collide(f.pos.add(dir.mul(3.6 * soup * dt)), false);
+        f.pos = w.collide(f.pos.add(dir.mul(4 * w.pace() * dt)), false);
         f.yaw = turn(f.yaw, std.math.atan2(dir.x, dir.y), dt * 8);
         f.walk += dt * 9;
         return false;
@@ -576,8 +708,11 @@ pub const World = struct {
                 return .{ .text = "Someone is frozen! Stand close to thaw them", .pos = f.pos };
             }
         }
-        const pad = w.nextPad() orelse return .{ .text = "Rescue everyone still frozen", .pos = w.nearestFrozen() };
-        for ([_]Resource{ .wood, .stone }) |r| {
+        const pad = w.nextPad() orelse return if (w.rescued() < w.folk.len)
+            .{ .text = "Rescue everyone still frozen", .pos = w.nearestFrozen() }
+        else
+            .{ .text = "The settlement runs itself. Enjoy the fire", .pos = p.pos };
+        for (resources) |r| {
             const held = std.mem.count(Resource, p.load[0..p.count], &.{r});
             const need = pad.need(r);
             if (need == 0) continue;
@@ -603,7 +738,7 @@ pub const World = struct {
             if (p.done() or !w.padVisible(p)) continue;
             // Upgrades are optional; suggest the first level only.
             if (p.level > 0 and p.kind != .kiln) continue;
-            if (best == null or best.?.kind == .kiln or p.wood + p.stone < best.?.wood + best.?.stone) best = p;
+            if (best == null or p.priority() < best.?.priority()) best = p;
         }
         return best;
     }
@@ -648,7 +783,7 @@ pub const Circle = struct { pos: Vec2, radius: f32 };
 pub fn footprint(p: Pad) ?Circle {
     return switch (p.kind) {
         .kiln => null,
-        .hut, .lodge, .quarry => .{ .pos = p.pos.add(.{ .y = -1 }), .radius = 2 },
+        .hut, .lodge, .quarry, .yard => .{ .pos = p.pos.add(.{ .y = -1 }), .radius = 2 },
         .kettle => .{ .pos = p.pos, .radius = 1.3 },
         .lantern => .{ .pos = p.pos, .radius = 0.6 },
         .pack, .axe, .cloak => .{ .pos = p.pos.add(.{ .y = -2.2 }), .radius = 0.9 },
@@ -662,10 +797,11 @@ pub fn pilePos(r: Resource) Vec2 {
 fn buildText(kind: PadKind) [:0]const u8 {
     return switch (kind) {
         .kiln => "Stoke the kiln to a higher level",
-        .hut => "Build a hut so folk can work",
-        .lodge => "Build the woodcutters' lodge",
-        .quarry => "Build the quarry",
-        .kettle => "Set up the soup kettle",
+        .hut => "Build a hut. Rested folk work faster",
+        .lodge => "Build the lodge. Folk carry more logs",
+        .quarry => "Build the quarry. Folk carry more stone",
+        .yard => "Build the yard. Folk will build for you",
+        .kettle => "Set up the soup kettle. Everyone speeds up",
         .lantern => "Raise a lantern post",
         .pack => "Stitch a bigger pack",
         .axe => "Sharpen your axe",
@@ -677,15 +813,8 @@ fn nodeHp(kind: Resource) f32 {
     return if (kind == .wood) 3 else 4;
 }
 
-/// Returns true when the node breaks.
-fn hitNode(n: *Node, damage: f32) bool {
-    if (!n.alive()) return false;
-    n.shake = 1;
-    n.hp -= damage;
-    if (n.hp > 0) return false;
-    n.hp = 0;
-    n.respawn = if (n.kind == .wood) 40 else 55;
-    return true;
+fn respawnTime(kind: Resource) f32 {
+    return if (kind == .wood) 40 else 55;
 }
 
 fn ringSpot(i: u8, radius: f32) Vec2 {
@@ -752,4 +881,29 @@ test "pads take exactly their cost and then level up" {
     for (0..10) |_| w.update(.{}, 1.0 / 30.0);
     try std.testing.expect(hut.built());
     try std.testing.expectEqual(3, w.beds());
+}
+
+test "rescued folk start gathering without any buildings" {
+    var w: World = .init(1);
+    w.folk[0].frozen = false;
+    w.fuel = w.maxFuel();
+    for (0..30 * 50) |_| w.update(.{}, 1.0 / 30.0);
+    try std.testing.expect(w.stock[0] > 0);
+}
+
+test "a staffed settlement with a yard runs and grows by itself" {
+    for (0..6) |seed| {
+        var w: World = .init(seed);
+        for (&w.folk) |*f| f.* = .{ .pos = ringSpot(f.tint, 6), .tint = f.tint, .frozen = false };
+        w.pads[0].level = 3;
+        for (&w.pads) |*p| {
+            if (p.kind == .yard) p.level = 1;
+        }
+        while (w.time < 60 * 30) {
+            w.update(.{}, 1.0 / 30.0);
+            try std.testing.expect(w.fuel > 0);
+            if (w.phase == .won) w.phase = .playing;
+        }
+        for (w.pads) |p| try std.testing.expect(p.done());
+    }
 }

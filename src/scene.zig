@@ -180,7 +180,7 @@ pub const Scene = struct {
         const g = c.pos;
         shadow(g, c.radius + 0.5, s.tint(slate));
         switch (p.kind) {
-            .hut, .lodge, .quarry => {
+            .hut, .lodge, .quarry, .yard => {
                 const roof = switch (p.kind) {
                     .hut => rgb(167, 80, 67),
                     .lodge => pine,
