@@ -854,8 +854,9 @@ pub const World = struct {
         if (w.phase != .playing or w.won or w.last_storm or w.stormIn() < 0 or !w.kiln().done() or w.rescued() < w.folk.len) return;
         w.last_storm = true;
         w.storm = .last;
-        w.storm_at = w.time + w.warning() + 1;
+        w.storm_at = w.time + w.warning();
         w.storm_len = 60;
+        w.tell(.last_storm, .trouble);
     }
 
     fn emit(w: *World, e: Event, pos: Vec2) void {
@@ -1259,7 +1260,7 @@ pub const World = struct {
         return best;
     }
 
-    /// At night and in blizzards folk only work inside the light.
+    /// Blizzard work stays in the light, as does night work without lamp shifts.
     fn safeToWork(w: *const World, pos: Vec2) bool {
         return ((!w.isNight() or w.rules.contains(.lamp_shifts)) and w.stormIn() > 4) or w.isWarm(pos);
     }
@@ -1538,6 +1539,28 @@ test "following the on-screen hints wins the game" {
         errdefer std.debug.print("{t} seed {d}: {t} at {d:.0}s, kiln {d}, rescued {d}, hint '{s}'\n", .{ valley, seed, w.phase, w.time, w.kiln().level, w.rescued(), w.objective().text });
         try std.testing.expectEqual(Phase.won, w.phase);
     };
+}
+
+test "the last blizzard cracks the kiln and cannot be won with it broken" {
+    var w = staffed(1, 2);
+    w.pads[0].level = max_kiln_level;
+    w.checkEnd();
+    try std.testing.expectEqual(Storm.last, w.storm);
+    w.time = w.storm_at - 0.1;
+    for (0..30 * 5) |_| w.update(.{}, 1.0 / 30.0);
+    try std.testing.expect(!w.kiln().works());
+
+    w.time = w.storm_at + w.storm_len - 0.1;
+    w.update(.{}, 0.2);
+    try std.testing.expectEqual(Phase.playing, w.phase);
+    try std.testing.expect(w.last_storm);
+
+    w.player.pos = ringToward(.{ .y = 1 });
+    for (0..30 * 4) |_| w.update(.{}, 1.0 / 30.0);
+    try std.testing.expect(w.kiln().works());
+    w.time = w.storm_at + w.storm_len - 0.1;
+    w.update(.{}, 0.2);
+    try std.testing.expectEqual(Phase.won, w.phase);
 }
 
 test "doing nothing loses" {

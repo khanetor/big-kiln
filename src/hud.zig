@@ -32,7 +32,7 @@ pub const Hud = struct {
     pub fn draw(h: Hud, w: *const game.World, camera: rl.Camera3D, mode: Mode, time: f32) void {
         const sw: f32 = @floatFromInt(rl.getScreenWidth());
         const sh: f32 = @floatFromInt(rl.getScreenHeight());
-        weather(sw, sh, time, w.darkness(), w.fury());
+        weather(sw, sh, time, w.darkness(), w.fury(), w.storm);
         if (mode != .intro) {
             frost(w, sw, sh);
             h.labels(w, camera, sw, sh);
@@ -318,6 +318,13 @@ pub const Hud = struct {
             h.text(land.blurb, x, y - 35, 19, art.snow, .center);
             h.text("Left / Right to choose a valley", x, y + 4, 17, quiet, .center);
             h.text("Rescue every villager and survive the last blizzard.", x, y + 38, 18, art.snow, .center);
+        } else if (w.asked > 0) {
+            h.text("Council rules in effect", x, y - 91, 23, art.teal, .center);
+            var rules = w.rules.iterator();
+            var i: usize = 0;
+            while (rules.next()) |rule| : (i += 1) {
+                h.text(rule.name(), x - 137 + 274 * @as(f32, @floatFromInt(i % 2)), y - 49 + 31 * @as(f32, @floatFromInt(i / 2)), 19, art.snow, .center);
+            }
         } else for ([_][:0]const u8{
             "Cut logs into planks before building with them.",
             "Carry goods from store to station to building site.",
@@ -384,18 +391,23 @@ fn frost(w: *const game.World, sw: f32, sh: f32) void {
     rl.drawRectangleGradientEx(.{ .x = 0, .y = sh - deep, .width = sw, .height = deep }, off, on, on, off);
 }
 
-fn weather(sw: f32, sh: f32, time: f32, dark: f32, fury: f32) void {
-    if (fury > 0) rl.drawRectangleV(.{ .x = 0, .y = 0 }, .{ .x = sw, .y = sh }, rl.fade(art.rgb(214, 232, 255), 0.34 * fury));
+fn weather(sw: f32, sh: f32, time: f32, dark: f32, fury: f32, storm: game.Storm) void {
+    const snowing = storm == .snowfall;
+    const freezing = storm == .freeze;
+    const haze = if (freezing) art.ice else art.rgb(214, 232, 255);
+    if (fury > 0) rl.drawRectangleV(.{ .x = 0, .y = 0 }, .{ .x = sw, .y = sh }, rl.fade(haze, 0.34 * fury));
+    const extra: f32 = if (snowing) 650 else if (freezing) 170 else 520;
     var rng: std.Random.DefaultPrng = .init(17);
     const r = rng.random();
-    for (0..110 + @as(usize, @intFromFloat(520 * fury))) |i| {
+    for (0..110 + @as(usize, @intFromFloat(extra * fury))) |i| {
         const a = r.float(f32);
-        const gale: f32 = if (i < 110) 1 else 14;
+        const streak = i >= 110 and !snowing and !freezing;
+        const gale: f32 = if (streak) 14 else 1;
         const speed = (18 + 50 * r.float(f32)) * gale;
         const x = @mod(a * sw + time * speed, sw);
         const y = @mod(r.float(f32) * sh + time * speed * (if (i < 110) @as(f32, 0.8) else 0.35), sh);
         const color = rl.fade(art.snow, 0.35 + dark * 0.2);
-        if (i < 110) rl.drawCircleV(.{ .x = x, .y = y }, 1 + a * 2, color) else rl.drawLineEx(.{ .x = x, .y = y }, .{ .x = x + 16 + a * 18, .y = y + 7 }, 1.5 + a * 2, color);
+        if (streak) rl.drawLineEx(.{ .x = x, .y = y }, .{ .x = x + 16 + a * 18, .y = y + 7 }, 1.5 + a * 2, color) else rl.drawCircleV(.{ .x = x, .y = y }, 1 + a * 2, color);
     }
 }
 

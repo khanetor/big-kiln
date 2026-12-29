@@ -45,7 +45,8 @@ fn plan(w: *const World) Hint {
         } else return bring(w, .root, 5, pot.inPos(), "Bring the roots to the kettle");
     }
     const clear = !w.isNight() and w.stormIn() > 14;
-    if (clear) if (nearestFrozen(w, true)) |pos| {
+    const room_for_folk = w.rescued() < @max(3, w.beds());
+    if (clear and room_for_folk) if (nearestFrozen(w, true)) |pos| {
         return .{ .text = "Someone is frozen! Stand close to thaw them", .pos = pos };
     };
     if (clear and w.kiln().level >= 3) for (w.sites) |site| {
@@ -128,7 +129,7 @@ fn attended(w: *const World, station: usize) bool {
 
 /// What to build next: what survival needs, then whatever unlocks the next kiln level.
 fn goal(w: *const World) ?Pad {
-    const short_of_beds = w.beds() < w.rescued();
+    const short_of_beds = w.beds() <= w.rescued() and (w.rescued() < w.folk.len or w.beds() < w.rescued());
     for (w.pads) |p| {
         if (p.built() or !w.padVisible(p) or w.missing(p) != null) continue;
         switch (p.kind) {
