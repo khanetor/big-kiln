@@ -1,4 +1,4 @@
-# Cinderwick
+# Whiteout Survival
 
 A small 3D survival game about keeping a village alive in the snow. Feed the kiln, thaw out frozen villagers, build them a home, and outlast the last blizzard.
 
@@ -10,14 +10,14 @@ Get the latest version from [Releases](https://github.com/khanetor/whiteout-surv
 
 | System | File | Needs |
 |--------|------|-------|
-| Windows | [cinderwick-windows-x86_64.zip](https://github.com/khanetor/whiteout-survival/releases/latest/download/cinderwick-windows-x86_64.zip) | 64-bit Intel or AMD |
-| macOS | [cinderwick-macos-universal.zip](https://github.com/khanetor/whiteout-survival/releases/latest/download/cinderwick-macos-universal.zip) | macOS 13 or later, Apple silicon or Intel |
-| Linux | [cinderwick-linux-x86_64.tar.gz](https://github.com/khanetor/whiteout-survival/releases/latest/download/cinderwick-linux-x86_64.tar.gz) | 64-bit Intel or AMD, glibc 2.36 or later (Debian 12, Ubuntu 24.04) |
+| Windows | [whiteout-survival-windows-x86_64.zip](https://github.com/khanetor/whiteout-survival/releases/latest/download/whiteout-survival-windows-x86_64.zip) | 64-bit Intel or AMD |
+| macOS | [whiteout-survival-macos-universal.zip](https://github.com/khanetor/whiteout-survival/releases/latest/download/whiteout-survival-macos-universal.zip) | macOS 13 or later, Apple silicon or Intel |
+| Linux | [whiteout-survival-linux-x86_64.tar.gz](https://github.com/khanetor/whiteout-survival/releases/latest/download/whiteout-survival-linux-x86_64.tar.gz) | 64-bit Intel or AMD, glibc 2.36 or later (Debian 12, Ubuntu 24.04) |
 
-Unpack it and run `cinderwick`. The downloads are not signed, so your system may warn you the first time:
+Unpack it and run `whiteout-survival`. The downloads are not signed with a trusted publisher certificate, so your system may warn you the first time:
 
 - **Windows:** choose **More info**, then **Run anyway**.
-- **macOS:** in Terminal, go to the unpacked folder and run `xattr -d com.apple.quarantine cinderwick`, then `./cinderwick`.
+- **macOS:** in Terminal, go to the unpacked folder and run `xattr -d com.apple.quarantine whiteout-survival`, then `./whiteout-survival`.
 
 ## Build and run
 
@@ -29,7 +29,7 @@ cd whiteout-survival
 zig build run
 ```
 
-For an optimised build, which ends up at `zig-out/bin/cinderwick`:
+For an optimised build, which ends up at `zig-out/bin/whiteout-survival`:
 
 ```sh
 zig build -Doptimize=fast

@@ -15,9 +15,9 @@ jobs:
       matrix:
         include:
           # The Linux build only runs on systems about as new as its runner, so stay on an older one.
-          - { os: ubuntu-24.04, file: cinderwick-linux-x86_64.tar.gz }
-          - { os: windows-latest, file: cinderwick-windows-x86_64.zip }
-          - { os: macos-latest, file: cinderwick-macos-universal.zip }
+          - { os: ubuntu-24.04, file: whiteout-survival-linux-x86_64.tar.gz }
+          - { os: windows-latest, file: whiteout-survival-windows-x86_64.zip }
+          - { os: macos-latest, file: whiteout-survival-macos-universal.zip }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -51,20 +51,20 @@ jobs:
           zig build -Doptimize=fast -Dtarget=aarch64-macos.13.0 -p arm
           zig build -Doptimize=fast -Dtarget=x86_64-macos.13.0 -p intel
           mkdir -p zig-out/bin
-          lipo -create arm/bin/cinderwick intel/bin/cinderwick -output zig-out/bin/cinderwick
+          lipo -create arm/bin/whiteout-survival intel/bin/whiteout-survival -output zig-out/bin/whiteout-survival
           # Apple silicon refuses to run unsigned code; this local signature is enough.
-          codesign --force --sign - zig-out/bin/cinderwick
+          codesign --force --sign - zig-out/bin/whiteout-survival
 
       - name: Package
         run: |
-          mkdir cinderwick
+          mkdir whiteout-survival
           rm -f zig-out/bin/*.pdb
-          cp zig-out/bin/* README.md LICENSE cinderwick/
-          cp src/assets/OFL.txt cinderwick/TitanOne-OFL.txt
+          cp zig-out/bin/* README.md LICENSE whiteout-survival/
+          cp src/assets/OFL.txt whiteout-survival/TitanOne-OFL.txt
           case "$RUNNER_OS" in
-            Linux) tar -czf "${{ matrix.file }}" cinderwick ;;
-            Windows) 7z a "${{ matrix.file }}" cinderwick ;;
-            macOS) zip -r "${{ matrix.file }}" cinderwick ;;
+            Linux) tar -czf "${{ matrix.file }}" whiteout-survival ;;
+            Windows) 7z a "${{ matrix.file }}" whiteout-survival ;;
+            macOS) zip -r "${{ matrix.file }}" whiteout-survival ;;
           esac
 
       - uses: actions/upload-artifact@v7
@@ -85,7 +85,7 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --title "Cinderwick $GITHUB_REF_NAME" --generate-notes --verify-tag
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --title "Whiteout Survival $GITHUB_REF_NAME" --generate-notes --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
