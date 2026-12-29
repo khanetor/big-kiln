@@ -7,7 +7,7 @@ pub const Relic = content.Relic;
 pub const Storm = content.Storm;
 pub const Valley = content.Valley;
 
-pub const title = "Whiteout Survival";
+pub const title = "Big Kiln";
 pub const world_half: f32 = 58;
 pub const day_len: f32 = 60;
 pub const night_len: f32 = 30;

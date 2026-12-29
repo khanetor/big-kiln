@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>whiteout-survival</string>
+    <string>big-kiln</string>
     <key>CFBundleIconFile</key>
     <string>icon.icns</string>
     <key>CFBundleIdentifier</key>
-    <string>io.github.khanetor.whiteout-survival</string>
+    <string>io.github.khanetor.big-kiln</string>
     <key>CFBundleName</key>
-    <string>Whiteout Survival</string>
+    <string>Big Kiln</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSMinimumSystemVersion</key>

@@ -15,9 +15,9 @@ jobs:
       matrix:
         include:
           # The Linux build only runs on systems about as new as its runner, so stay on an older one.
-          - { os: ubuntu-24.04, file: whiteout-survival-linux-x86_64.AppImage }
-          - { os: windows-latest, file: whiteout-survival-windows-x86_64.zip }
-          - { os: macos-latest, file: whiteout-survival-macos-universal.zip }
+          - { os: ubuntu-24.04, file: big-kiln-linux-x86_64.AppImage }
+          - { os: windows-latest, file: big-kiln-windows-x86_64.zip }
+          - { os: macos-latest, file: big-kiln-macos-universal.zip }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -54,9 +54,9 @@ jobs:
       - name: Package macOS app
         if: runner.os == 'macOS'
         run: |
-          app='Whiteout Survival.app'
+          app='Big Kiln.app'
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" icon.iconset
-          lipo -create arm/bin/whiteout-survival intel/bin/whiteout-survival -output "$app/Contents/MacOS/whiteout-survival"
+          lipo -create arm/bin/big-kiln intel/bin/big-kiln -output "$app/Contents/MacOS/big-kiln"
           cp packaging/Info.plist "$app/Contents/"
           for size in 16 32 128 256 512; do
             sips -s format png -z "$size" "$size" packaging/icon.svg --out "icon.iconset/icon_${size}x${size}.png"
@@ -73,11 +73,11 @@ jobs:
       - name: Package Windows app
         if: runner.os == 'Windows'
         run: |
-          mkdir 'Whiteout Survival'
-          cp zig-out/bin/whiteout-survival.exe 'Whiteout Survival/Whiteout Survival.exe'
-          cp README.md LICENSE 'Whiteout Survival/'
-          cp src/assets/OFL.txt 'Whiteout Survival/TitanOne-OFL.txt'
-          7z a "${{ matrix.file }}" 'Whiteout Survival'
+          mkdir 'Big Kiln'
+          cp zig-out/bin/big-kiln.exe 'Big Kiln/Big Kiln.exe'
+          cp README.md LICENSE 'Big Kiln/'
+          cp src/assets/OFL.txt 'Big Kiln/TitanOne-OFL.txt'
+          7z a "${{ matrix.file }}" 'Big Kiln'
 
       - name: Package Linux AppImage
         if: runner.os == 'Linux'
@@ -90,13 +90,15 @@ jobs:
           EOF
           chmod +x appimagetool
           mkdir -p AppDir/usr/bin
-          cp zig-out/bin/whiteout-survival AppDir/usr/bin/
-          ln -s usr/bin/whiteout-survival AppDir/AppRun
-          cp packaging/whiteout-survival.desktop AppDir/
-          cp packaging/icon.svg AppDir/whiteout-survival.svg
+          cp zig-out/bin/big-kiln AppDir/usr/bin/
+          ln -s usr/bin/big-kiln AppDir/AppRun
+          cp packaging/big-kiln.desktop AppDir/
+          cp packaging/icon.svg AppDir/big-kiln.svg
           cp README.md LICENSE AppDir/
           cp src/assets/OFL.txt AppDir/TitanOne-OFL.txt
-          desktop-file-validate AppDir/whiteout-survival.desktop
+          curl -fsSL -o AppDir/AppImage-runtime-LICENSE.txt https://raw.githubusercontent.com/AppImage/type2-runtime/dd6cebedcbddde9c82f89b011e8e1d40b6e43868/LICENSE
+          printf '\nRuntime source: https://github.com/AppImage/type2-runtime/tree/dd6cebedcbddde9c82f89b011e8e1d40b6e43868\n' >> AppDir/AppImage-runtime-LICENSE.txt
+          desktop-file-validate AppDir/big-kiln.desktop
           ARCH=x86_64 ./appimagetool --appimage-extract-and-run --runtime-file runtime AppDir "${{ matrix.file }}"
 
       - uses: actions/upload-artifact@v7
@@ -117,7 +119,7 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --title "Whiteout Survival $GITHUB_REF_NAME" --generate-notes --verify-tag
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --title "Big Kiln $GITHUB_REF_NAME" --generate-notes --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
