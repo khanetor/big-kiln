@@ -13,7 +13,7 @@ const kiln_feed_radius: f32 = 4.2;
 const log_fuel: f32 = 8;
 const transfer_period: f32 = 0.07;
 /// Folk stop gathering a resource once the pile is this big.
-const stock_cap = 150;
+pub const stock_cap = 150;
 /// Haulers leave this many logs behind so the kiln never competes with construction.
 const wood_reserve = 8;
 
@@ -55,7 +55,7 @@ pub const Node = struct {
     hp: f32,
     respawn: f32 = 0,
     shake: f32 = 0,
-    /// Direction it topples in, away from whoever struck it.
+    /// Direction of the last blow, which it bends and finally topples along.
     fall: f32 = 0,
 
     pub fn alive(n: Node) bool {
@@ -164,6 +164,9 @@ const pads_init = [_]Pad{
     .{ .kind = .lantern, .pos = .{ .x = 6, .y = -38 }, .unlock = 4, .wood = 16, .stone = 16 },
 };
 
+/// How close people get to a trunk or rock, leaving room to swing.
+const node_radius: f32 = 1.6;
+
 const folk_init = [_]Vec2{
     .{ .x = -14, .y = 12 }, .{ .x = 16, .y = -12 },  .{ .x = 3, .y = 21 },
     .{ .x = 28, .y = 12 },  .{ .x = -29, .y = -9 },  .{ .x = -26, .y = 22 },
@@ -218,7 +221,7 @@ pub const World = struct {
     }
 
     fn spotIsClear(w: *const World, pos: Vec2, placed: usize) bool {
-        for (w.nodes[0..placed]) |n| if (n.pos.dist(pos) < 2.4) return false;
+        for (w.nodes[0..placed]) |n| if (n.pos.dist(pos) < node_radius * 2 + 0.3) return false;
         for (w.pads) |p| if (p.pos.dist(pos) < 5) return false;
         for (w.folk) |f| if (f.pos.dist(pos) < 3) return false;
         return pos.dist(drop_pos) > 7;
@@ -386,7 +389,7 @@ pub const World = struct {
         const p = &w.player;
         p.working = false;
         if (p.count >= w.capacity()) return;
-        const n = w.nearestNode(p.pos, null, 2.3) orelse return;
+        const n = w.nearestNode(p.pos, null, 2.6) orelse return;
         const node = &w.nodes[n];
         p.working = true;
         const to = node.pos.sub(p.pos);
@@ -413,13 +416,13 @@ pub const World = struct {
     fn strike(w: *World, n: *Node, damage: f32, from: Vec2) bool {
         if (!n.alive()) return false;
         w.emit(if (n.kind == .wood) .chop else .mine, n.pos);
+        const away = n.pos.sub(from);
         n.shake = 1;
+        n.fall = std.math.atan2(away.x, away.y);
         n.hp -= damage;
         if (n.hp > 0) return false;
-        const away = n.pos.sub(from);
         n.hp = 0;
         n.respawn = respawnTime(n.kind);
-        n.fall = std.math.atan2(away.x, away.y);
         w.emit(.fell, n.pos);
         return true;
     }
@@ -610,7 +613,7 @@ pub const World = struct {
             f.job = .rest;
             return;
         }
-        if (!w.walkTo(f, node.pos, 1.7, dt)) return;
+        if (!w.walkTo(f, node.pos, 1.85, dt)) return;
         f.working = true;
         const to = node.pos.sub(f.pos);
         f.yaw = turn(f.yaw, std.math.atan2(to.x, to.y), dt * 8);
@@ -681,7 +684,7 @@ pub const World = struct {
             };
         }
         if (with_nodes) for (w.nodes) |n| {
-            if (n.alive()) pos = pushOut(pos, n.pos, 0.9);
+            if (n.alive()) pos = pushOut(pos, n.pos, node_radius);
         };
         const l = pos.len();
         return if (l > world_half) pos.mul(world_half / l) else pos;
@@ -905,5 +908,14 @@ test "a staffed settlement with a yard runs and grows by itself" {
             if (w.phase == .won) w.phase = .playing;
         }
         for (w.pads) |p| try std.testing.expect(p.done());
+    }
+}
+
+test "there is always room to walk between trees" {
+    for (0..20) |seed| {
+        const w: World = .init(seed);
+        for (w.nodes, 0..) |a, i| for (w.nodes[0..i]) |b| {
+            try std.testing.expect(a.pos.dist(b.pos) > node_radius * 2);
+        };
     }
 }
