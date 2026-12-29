@@ -45,6 +45,7 @@ pub fn jobColor(job: game.Job) C {
         .haul => gold,
         .craft => rgb(112, 150, 236),
         .stoke => rgb(255, 104, 72),
+        .mend => rgb(224, 158, 250),
         .sick => rgb(196, 214, 170),
     };
 }
@@ -68,6 +69,7 @@ pub const Scene = struct {
     material: rl.Material,
     dark_loc: i32,
     heat_loc: i32,
+    grass_loc: i32,
     focus: V = .{},
     reach: V = .{},
     time: f32 = 0,
@@ -88,6 +90,7 @@ pub const Scene = struct {
             .material = mat,
             .dark_loc = rl.getShaderLocation(mat.shader, "dark"),
             .heat_loc = rl.getShaderLocation(mat.shader, "heat"),
+            .grass_loc = rl.getShaderLocation(mat.shader, "meadowColor"),
         };
     }
 
@@ -167,6 +170,13 @@ pub const Scene = struct {
             s.ropeway(game.pilePos(st.takes).add(.{ .x = -2 }), st.inPos().add(.{ .x = -1.9 }), st.takes, st.line_in.reel);
             if (st.makes != .soup) s.ropeway(st.outPos().add(.{ .x = 1.9 }), game.pilePos(st.makes).add(.{ .x = 2 }), st.makes, st.line_out.reel);
         }
+        for (w.sites) |site| {
+            if (!s.visible(site.pos) or site.open()) continue;
+            const root = place(site.pos, 0.28);
+            s.part(root, .ball, .{ 0, 0.15, 0 }, .{ 2.05, 0.75, 1.6 }, snow);
+            s.part(root, .box, .{ 0, 0.46, 0 }, .{ 0.88, 0.43, 0.54 }, dark_wood);
+            s.glow(root, .box, .{ 0, 0.57, 0.28 }, .{ 0.21, 0.19 + 0.04 * @sin(time * 5), 0.09 }, gold);
+        }
         for (w.folk) |f| {
             if (s.visible(f.pos)) s.folk(f);
         }
@@ -197,14 +207,16 @@ pub const Scene = struct {
     }
 
     fn light(s: *Scene, w: *const game.World) void {
-        var heat: [4]rl.Vector3 = @splat(.{ .x = 0, .y = 0, .z = 0 });
+        var heat: [5]rl.Vector3 = @splat(.{ .x = 0, .y = 0, .z = 0 });
         heat[0].z = w.kilnRadius();
         var n: usize = 1;
         for (w.pads) |p| {
             if (p.kind != .lantern) continue;
-            if (p.built()) heat[n] = .{ .x = p.pos.x, .y = p.pos.y, .z = game.lantern_radius };
+            if (p.works()) heat[n] = .{ .x = p.pos.x, .y = p.pos.y, .z = game.lantern_radius };
             n += 1;
         }
+        const grass = w.valley.profile().grass;
+        rl.setShaderValue(s.material.shader, s.grass_loc, &grass, .vec3);
         const dark = w.darkness();
         rl.setShaderValue(s.material.shader, s.dark_loc, &dark, .float);
         rl.setShaderValueV(s.material.shader, s.heat_loc, &heat, .vec3, heat.len);
@@ -373,7 +385,7 @@ pub const Scene = struct {
                 s.part(root, .tube, .{ 0, 0.2, 0 }, .{ 1.1, 0.4, 1.1 }, stone);
                 s.part(root, .tube, .{ 0, 1.6, 0 }, .{ 0.3, 2.8, 0.3 }, wood);
                 s.part(root, .tube, .{ 0, 2.95, 0 }, .{ 0.95, 0.16, 0.95 }, dark_wood);
-                s.glow(root, .ball, .{ 0, 3.4, 0 }, .{ 0.85, 0.95 + 0.06 * @sin(s.time * 9), 0.85 }, amber);
+                if (p.works()) s.glow(root, .ball, .{ 0, 3.4, 0 }, .{ 0.85, 0.95 + 0.06 * @sin(s.time * 9), 0.85 }, amber) else s.part(root, .ball, .{ 0, 3.4, 0 }, .{ 0.85, 0.85, 0.85 }, dark_stone);
                 s.part(root, .cone, .{ 0, 3.75, 0 }, .{ 1.25, 0.75, 1.25 }, copper);
             },
             .pack, .axe, .cloak => s.stall(root, p.kind),
@@ -847,7 +859,8 @@ const fragment =
     \\uniform vec4 colDiffuse;
     \\uniform vec4 style;
     \\uniform float dark;
-    \\uniform vec3 heat[4];
+    \\uniform vec3 heat[5];
+    \\uniform vec3 meadowColor;
     \\out vec4 color;
     \\
     \\float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -860,7 +873,7 @@ const fragment =
     \\vec3 ground(vec2 p, float thaw) {
     \\    float soft = noise(p * 0.22), fine = noise(p * 1.3);
     \\    vec3 snow = mix(vec3(0.80, 0.90, 0.99), vec3(0.95, 0.98, 1.0), smoothstep(0.35, 0.65, soft + fine * 0.25));
-    \\    vec3 grass = mix(vec3(0.42, 0.72, 0.24), vec3(0.55, 0.81, 0.29), step(0.5, soft * 0.7 + fine * 0.3));
+    \\    vec3 grass = mix(meadowColor * 0.93, meadowColor * 1.09, step(0.5, soft * 0.7 + fine * 0.3));
     \\    vec3 dirt = mix(vec3(0.80, 0.61, 0.38), vec3(0.88, 0.70, 0.46), step(0.5, fine));
     \\    float edge = thaw + (fine - 0.5) * 1.6 + (soft - 0.5) * 2.0;
     \\    grass = mix(dirt, grass, smoothstep(5.1, 5.3, length(p) + (fine - 0.5) * 1.8));
@@ -872,7 +885,7 @@ const fragment =
     \\void main() {
     \\    int look = int(style.x * 255.0 + 0.5);
     \\    float thaw = -100.0, fire = 0.0;
-    \\    for (int i = 0; i < 4; i++) {
+    \\    for (int i = 0; i < 5; i++) {
     \\        if (heat[i].z <= 0.0) continue;
     \\        float d = distance(world.xz, heat[i].xy);
     \\        thaw = max(thaw, heat[i].z - d);

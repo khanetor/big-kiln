@@ -1,5 +1,11 @@
 const std = @import("std");
 pub const hints = @import("hints.zig");
+pub const content = @import("content.zig");
+pub const Rule = content.Rule;
+pub const Skill = content.Skill;
+pub const Relic = content.Relic;
+pub const Storm = content.Storm;
+pub const Valley = content.Valley;
 
 pub const title = "Cinderwick";
 pub const world_half: f32 = 58;
@@ -8,16 +14,16 @@ pub const night_len: f32 = 30;
 pub const max_kiln_level = 5;
 pub const thaw_time: f32 = 2;
 pub const pad_radius: f32 = 1.7;
-pub const max_load = 32;
+pub const max_load = 40;
 pub const tray_cap = 12;
 pub const lantern_radius: f32 = 9;
-/// Blizzards are announced this many seconds ahead.
-pub const storm_warning: f32 = 30;
 pub const kiln_feed_radius: f32 = 4.2;
 
 const log_fuel: f32 = 8;
 const transfer_period: f32 = 0.07;
-const folk_load = 3;
+/// Seconds of hammering to mend something, and of digging to free a relic.
+pub const mend_time: f32 = 2.4;
+pub const dig_time: f32 = 3;
 /// How close people get to a trunk or rock, leaving room to swing.
 const node_radius: f32 = 1.6;
 /// Logs folk and ropeways leave in the warehouse for the kiln.
@@ -64,10 +70,10 @@ pub const items = std.enums.values(Item);
 pub const Goods = std.EnumArray(Item, u16);
 
 /// Things worth hearing. The value kept per event is how loud it is at the player.
-pub const Event = enum { chop, mine, dig, fell, pickup, full, deposit, feed, craft, build, rescue, step, faint, nightfall, dawn, low_fuel, storm, trouble, supper, won, lost };
+pub const Event = enum { chop, mine, dig, fell, pickup, full, deposit, feed, craft, build, rescue, step, faint, nightfall, dawn, low_fuel, storm, trouble, supper, crack, relic, gather_round, won, lost };
 
 /// Announcements shown across the screen.
-pub const News = enum { none, storm_coming, storm_here, storm_over, last_storm, fed, hungry, no_beds, ill, healed, refrozen, spirit_low };
+pub const News = enum { none, storm_coming, storm_here, storm_over, last_storm, fed, hungry, no_beds, ill, healed, refrozen, spirit_low, broken, mended, relic, decided };
 
 pub const Node = struct {
     pos: Vec2,
@@ -102,6 +108,8 @@ pub const Pad = struct {
     level: u8 = 0,
     paid: Goods = .initFill(0),
     age: f32 = 0,
+    /// Seconds of mending still to do; a broken building does nothing.
+    broken: f32 = 0,
 
     pub fn cost(p: Pad) Goods {
         const n = p.level + 1;
@@ -158,6 +166,15 @@ pub const Pad = struct {
     pub fn built(p: Pad) bool {
         return p.level > 0;
     }
+    pub fn works(p: Pad) bool {
+        return p.level > 0 and p.broken <= 0;
+    }
+    fn breakable(p: Pad) bool {
+        return switch (p.kind) {
+            .warehouse, .pack, .axe, .cloak => false,
+            else => p.works(),
+        };
+    }
 };
 
 fn goods(log: u16, plank: u16, block: u16) Goods {
@@ -188,6 +205,8 @@ pub const Station = struct {
     takes: Item,
     makes: Item,
     yield: u16 = 1,
+    /// How much the finished tray holds.
+    room: u16 = tray_cap,
     /// Seconds of work per item.
     time: f32,
     in: u16 = 0,
@@ -209,11 +228,11 @@ pub const Station = struct {
         return s.pos.add(.{ .y = 2.5 });
     }
     pub fn canWork(s: Station) bool {
-        return s.in > 0 and s.out < tray_cap;
+        return s.in > 0 and s.out < s.room;
     }
 };
 
-pub const Job = enum { rest, gather, haul, craft, stoke, sick };
+pub const Job = enum { rest, gather, haul, craft, stoke, mend, sick };
 
 pub const Folk = struct {
     pos: Vec2,
@@ -224,6 +243,10 @@ pub const Folk = struct {
     /// Time spent out in the cold; too much of it makes them ill.
     exposure: f32 = 0,
     hungry: bool = false,
+    ill: bool = false,
+    /// Seconds of recovery so far.
+    healing: f32 = 0,
+    skill: Skill = .runner,
     job: Job = .rest,
     /// A node index when gathering, a station index when hauling or crafting.
     target: usize = 0,
@@ -236,8 +259,19 @@ pub const Folk = struct {
     walk: f32 = 0,
     working: bool = false,
 
+    pub fn name(f: Folk) [:0]const u8 {
+        return content.names[f.tint];
+    }
+    fn gifted(f: *const Folk, i: Item) bool {
+        return switch (i) {
+            .log => f.skill == .woodcutter,
+            .rock => f.skill == .miner,
+            .root => f.skill == .forager,
+            else => false,
+        };
+    }
     pub fn fit(f: Folk) bool {
-        return !f.frozen and f.job != .sick;
+        return !f.frozen and !f.ill;
     }
 };
 
@@ -268,6 +302,17 @@ pub const Flight = struct {
     t: f32 = 1,
 };
 
+/// A relic buried far from camp.
+pub const Site = struct {
+    pos: Vec2,
+    relic: Relic,
+    dug: f32 = 0,
+
+    pub fn open(s: Site) bool {
+        return s.dug >= dig_time;
+    }
+};
+
 pub const Phase = enum { playing, lost, won };
 pub const Defeat = enum { cold, spirit };
 
@@ -292,6 +337,8 @@ const pads_init = [_]Pad{
     .{ .kind = .rope_food, .pos = .{ .x = 3, .y = -15 }, .unlock = 3 },
     .{ .kind = .lantern, .pos = .{ .x = -31, .y = -14 }, .unlock = 3 },
     .{ .kind = .lantern, .pos = .{ .x = 6, .y = -38 }, .unlock = 4 },
+    .{ .kind = .lantern, .pos = .{ .x = -37, .y = 20 }, .unlock = 3 },
+    .{ .kind = .hut, .pos = .{ .x = -18, .y = 7 }, .unlock = 4, .tier = 3 },
 };
 
 const saw = 0;
@@ -301,23 +348,24 @@ const stations_init = [_]Station{
     .{ .kind = .sawmill, .rope = .rope_saw, .pos = .{ .x = 10.5, .y = -1.3 }, .takes = .log, .makes = .plank, .time = 1.8 },
     .{ .kind = .mason, .rope = .rope_mason, .pos = .{ .x = 9, .y = -12.5 }, .takes = .rock, .makes = .block, .time = 2.4 },
     // The settlers start with a few days of rations.
-    .{ .kind = .kettle, .rope = .rope_food, .pos = .{ .x = -1.5, .y = -10.5 }, .takes = .root, .makes = .soup, .yield = 2, .time = 2.6, .out = 8 },
+    .{ .kind = .kettle, .rope = .rope_food, .pos = .{ .x = -1.5, .y = -10.5 }, .takes = .root, .makes = .soup, .yield = 2, .time = 2.6, .out = 8, .room = 26 },
 };
 
 const folk_init = [_]Vec2{
     .{ .x = -16, .y = 14 }, .{ .x = 20, .y = -12 },  .{ .x = 3, .y = 22 },
     .{ .x = 28, .y = 12 },  .{ .x = -29, .y = -9 },  .{ .x = -26, .y = 22 },
     .{ .x = 10, .y = -40 }, .{ .x = -36, .y = -18 }, .{ .x = 36, .y = 4 },
+    .{ .x = -44, .y = 26 }, .{ .x = -47, .y = 21 },  .{ .x = -42, .y = 17 },
 };
 
-const tree_count = 125;
-const rock_count = 30;
-const root_count = 24;
+const node_count = 179;
+/// Everything beyond this distance is turned to suit the valley.
+const outlands: f32 = 26;
 
 pub const World = struct {
     rng: std.Random.DefaultPrng,
     player: Player = .{},
-    nodes: [tree_count + rock_count + root_count]Node = undefined,
+    nodes: [node_count]Node = undefined,
     pads: [pads_init.len]Pad = pads_init,
     stations: [stations_init.len]Station = stations_init,
     folk: [folk_init.len]Folk = undefined,
@@ -333,7 +381,19 @@ pub const World = struct {
     storm_at: f32 = 165,
     storm_len: f32 = 22,
     storms: u32 = 0,
+    storm: Storm = .gale,
     last_storm: bool = false,
+    next_break: f32 = 0,
+    /// What broke, or was mended, most recently.
+    broke: PadKind = .hut,
+    valley: Valley,
+    sites: [std.enums.values(Relic).len]Site = undefined,
+    found: Relic = .brass_boots,
+    rules: std.EnumSet(Rule) = .empty,
+    order: [content.dilemmas.len]u8 = undefined,
+    asked: usize = 0,
+    /// The village is waiting for an answer; time stands still until `choose`.
+    dilemma: ?content.Dilemma = null,
     phase: Phase = .playing,
     defeat: Defeat = .cold,
     fainted: f32 = 0,
@@ -342,16 +402,39 @@ pub const World = struct {
     news_age: f32 = 100,
     loud: std.EnumArray(Event, f32) = .initFill(0),
 
-    pub fn init(seed: u64) World {
-        var w: World = .{ .rng = .init(seed) };
+    pub fn init(seed: u64, valley: Valley) World {
+        var w: World = .{ .rng = .init(seed), .valley = valley };
+        const land = valley.profile();
         const r = w.rng.random();
-        for (&w.folk, folk_init, 0..) |*f, pos, i| f.* = .{ .pos = pos, .tint = @intCast(i) };
+
+        var skills: [folk_init.len]Skill = undefined;
+        for (&skills, 0..) |*k, i| k.* = @fromBackingInt(@intCast(i % std.enums.values(Skill).len));
+        r.shuffle(Skill, &skills);
+        for (&w.folk, folk_init, skills, 0..) |*f, pos, skill, i| f.* = .{ .pos = turned(pos, land.turn), .tint = @intCast(i), .skill = skill };
+        for (&w.pads) |*p| p.pos = turned(p.pos, land.turn);
+
+        var relics = std.enums.values(Relic)[0..w.sites.len].*;
+        r.shuffle(Relic, &relics);
+        for (&w.sites, relics, 0..) |*site, relic, i| {
+            const angle = land.turn + (@as(f32, @floatFromInt(i)) + 0.6 * r.float(f32)) * std.math.tau / @as(f32, w.sites.len);
+            const far = 43 + 8 * r.float(f32);
+            site.* = .{ .pos = .{ .x = @cos(angle) * far, .y = @sin(angle) * far }, .relic = relic };
+        }
+        for (&w.order, 0..) |*o, i| o.* = @intCast(i);
+        r.shuffle(u8, &w.order);
+        w.storm = w.pickStorm();
+
         for (&w.nodes, 0..) |*n, i| {
-            const kind: Item = if (i < tree_count) .log else if (i < tree_count + rock_count) .rock else .root;
+            const kind: Item = if (i < land.trees) .log else if (i < land.trees + land.rocks) .rock else .root;
             const size = 0.8 + 0.5 * r.float(f32);
             n.* = .{ .kind = kind, .size = size, .hp = nodeHp(kind), .pos = w.freeSpot(i, if (kind == .log) 13 else 17) };
         }
         return w;
+    }
+
+    fn pickStorm(w: *World) Storm {
+        const kinds = [_]Storm{ .gale, .freeze, .snowfall };
+        return kinds[w.rng.random().weightedIndex(f32, &w.valley.profile().weather)];
     }
 
     fn freeSpot(w: *World, placed: usize, near: f32) Vec2 {
@@ -373,6 +456,7 @@ pub const World = struct {
         for (w.pads) |p| if (p.pos.dist(pos) < 5) return false;
         for (w.stations) |s| if (s.pos.dist(pos) < 7) return false;
         for (w.folk) |f| if (f.pos.dist(pos) < 3) return false;
+        for (w.sites) |site| if (site.pos.dist(pos) < 4) return false;
         for (items) |i| if (pilePos(i).dist(pos) < 4.5) return false;
         return pos.dist(drop_pos) > 5;
     }
@@ -394,7 +478,10 @@ pub const World = struct {
         const level: f32 = @floatFromInt(w.kiln().level);
         // Winter deepens a little every day, so standing still is not safe.
         const winter = 1 + 0.035 * @as(f32, @floatFromInt(w.day() - 1));
-        return (0.5 + 0.15 * level) * winter * (1 + 0.9 * w.darkness()) * (1 + 0.8 * w.fury());
+        const habit = w.either(.big_fires, 1.25, .banked_embers, 0.8);
+        const leak: f32 = if (w.kiln().broken > 0) 1.35 else 1;
+        const bellows: f32 = if (w.has(.great_bellows)) 0.88 else 1;
+        return (0.5 + 0.15 * level) * winter * habit * leak * bellows * (1 + 0.9 * w.darkness()) * (1 + 0.8 * w.bite());
     }
 
     pub fn isNight(w: *const World) bool {
@@ -427,23 +514,76 @@ pub const World = struct {
         return std.math.clamp(@min(-w.stormIn(), w.stormLeft()) / 3, 0, 1);
     }
 
+    /// How cold the current blizzard makes it.
+    fn bite(w: *const World) f32 {
+        return w.fury() * w.storm.traits().cold;
+    }
+
+    /// Everyone wades slowly through heavy snow.
+    fn footing(w: *const World) f32 {
+        return 1 - w.fury() * (1 - w.storm.traits().pace);
+    }
+
+    /// Seconds of notice before a blizzard.
+    pub fn warning(w: *const World) f32 {
+        return if (w.has(.storm_glass)) 48 else 30;
+    }
+
+    pub fn has(w: *const World, relic: Relic) bool {
+        for (w.sites) |site| if (site.relic == relic) return site.open();
+        return false;
+    }
+
+    /// The factor for whichever of two opposed rules is in force, or 1.
+    fn either(w: *const World, a: Rule, for_a: f32, b: Rule, for_b: f32) f32 {
+        return if (w.rules.contains(a)) for_a else if (w.rules.contains(b)) for_b else 1;
+    }
+
     pub fn kilnRadius(w: *const World) f32 {
         if (w.fuel <= 0) return 0;
         const base = 10.5 + 5 * @as(f32, @floatFromInt(w.kiln().level));
-        return base * (0.5 + 0.5 * w.heat()) * (1 - 0.12 * w.darkness()) * (1 - 0.25 * w.fury());
+        return base * w.either(.big_fires, 1.2, .banked_embers, 0.88) *
+            (0.5 + 0.5 * w.heat()) * (1 - 0.12 * w.darkness()) * (1 - 0.22 * w.bite());
     }
 
     pub fn isWarm(w: *const World, pos: Vec2) bool {
-        if (pos.len() < w.kilnRadius()) return true;
+        return w.heatGap(pos) <= 0;
+    }
+
+    /// Distance to the nearest light; zero or less when inside one.
+    pub fn heatGap(w: *const World, pos: Vec2) f32 {
+        var gap = if (w.fuel > 0) pos.len() - w.kilnRadius() else world_half;
         for (w.pads) |p| {
-            if (p.kind == .lantern and p.built() and p.pos.dist(pos) < lantern_radius) return true;
+            if (p.kind == .lantern and p.works()) gap = @min(gap, p.pos.dist(pos) - lantern_radius);
         }
-        return false;
+        return gap;
+    }
+
+    /// Warmth lost per second. It bites harder the further out you go.
+    pub fn chillRate(w: *const World, gap: f32) f32 {
+        const cloak: f32 = @floatFromInt(w.levelOf(.cloak));
+        return (3.8 + 2.8 * w.darkness() + 7 * w.bite()) * (1 + gap / 14) / (1 + 0.45 * cloak);
+    }
+
+    pub fn walkSpeed(w: *const World) f32 {
+        return (if (w.has(.brass_boots)) @as(f32, 8.8) else 7.5) * w.footing();
+    }
+
+    /// Warmth needed to get back into the light from here.
+    pub fn wayBack(w: *const World, pos: Vec2) f32 {
+        const gap = @max(0, w.heatGap(pos));
+        return gap / w.walkSpeed() * w.chillRate(gap / 2);
+    }
+
+    /// Whether a trip out there and back, with a few seconds of work, can be survived.
+    pub fn canReach(w: *const World, pos: Vec2) bool {
+        const gap = w.heatGap(pos);
+        return gap <= 0 or 2.3 * w.wayBack(pos) + 3 * w.chillRate(gap) < 74;
     }
 
     /// Air temperature at the player in Celsius, for the HUD.
     pub fn temperature(w: *const World) f32 {
-        const cold = -26 - @as(f32, @floatFromInt(w.day())) - 20 * w.darkness() - 30 * w.fury();
+        const cold = -26 - @as(f32, @floatFromInt(w.day())) - 20 * w.darkness() - 30 * w.bite();
         const r = w.kilnRadius();
         const d = w.player.pos.len();
         if (d < r) return 22 - (22 + 4) * d / r;
@@ -468,8 +608,23 @@ pub const World = struct {
         return n;
     }
 
+    /// Like levelOf, but leaves out anything broken.
+    pub fn working(w: *const World, kind: PadKind) u8 {
+        var n: u8 = 0;
+        for (w.pads) |p| {
+            if (p.kind == kind and p.works()) n += p.level;
+        }
+        return n;
+    }
+
+    pub fn brokenCount(w: *const World) usize {
+        var n: usize = 0;
+        for (w.pads) |p| n += @intFromBool(p.broken > 0);
+        return n;
+    }
+
     pub fn capacity(w: *const World) usize {
-        return 8 + 6 * @as(usize, w.levelOf(.pack));
+        return @as(usize, if (w.has(.old_sled)) 16 else 8) + 6 * @as(usize, w.levelOf(.pack));
     }
 
     /// Room per item in the warehouse.
@@ -478,13 +633,31 @@ pub const World = struct {
     }
 
     pub fn beds(w: *const World) usize {
-        return 3 * @as(usize, w.levelOf(.hut));
+        return 3 * @as(usize, w.working(.hut));
     }
 
     pub fn rescued(w: *const World) usize {
         var n: usize = 0;
         for (w.folk) |f| n += @intFromBool(!f.frozen);
         return n;
+    }
+
+    pub fn sick(w: *const World) usize {
+        var n: usize = 0;
+        for (w.folk) |f| n += @intFromBool(!f.frozen and f.ill);
+        return n;
+    }
+
+    fn gifts(w: *const World, skill: Skill) usize {
+        var n: usize = 0;
+        for (w.folk) |f| n += @intFromBool(f.fit() and f.skill == skill);
+        return n;
+    }
+
+    /// Bowls eaten in one night.
+    pub fn appetite(w: *const World) usize {
+        const each: usize = if (w.rules.contains(.second_helpings)) 2 else 1;
+        return w.rescued() * each + (if (w.rules.contains(.sickbed_soup)) w.sick() else 0);
     }
 
     pub fn workers(w: *const World, job: Job) usize {
@@ -496,7 +669,11 @@ pub const World = struct {
     /// Soup ready or on the way, compared with one night's supper.
     pub fn foodShort(w: *const World) bool {
         const k = w.stations[kettle];
-        return k.out + 2 * k.in < w.rescued() + 3;
+        return k.out + k.in * w.bowls() < w.appetite() + 3;
+    }
+
+    fn bowls(w: *const World) u16 {
+        return if (w.rules.contains(.thin_soup)) 3 else 2;
     }
 
     pub fn objective(w: *const World) hints.Hint {
@@ -508,7 +685,7 @@ pub const World = struct {
         for (&w.pads) |*p| p.age += dt;
         w.fainted = @max(0, w.fainted - dt);
         w.news_age += dt;
-        if (w.phase != .playing) return;
+        if (w.phase != .playing or w.dilemma != null) return;
 
         w.updateSky(dt);
         w.updateNodes(dt);
@@ -531,58 +708,127 @@ pub const World = struct {
             if (was_night) w.wakeUp() else w.supper();
         }
         if (!was_low and w.heat() < 0.25) w.emit(.low_fuel, w.player.pos);
-        // The dark, the wind and an empty kiln all wear people down.
-        w.cheer(-dt * (0.04 + 0.006 * @as(f32, @floatFromInt(w.day())) + 0.2 * w.fury() + @as(f32, if (w.fuel <= 0) 1.6 else 0)));
-        if (before > storm_warning and w.stormIn() <= storm_warning) w.tell(if (w.last_storm) .last_storm else .storm_coming, .trouble);
-        if (before > 0 and w.stormIn() <= 0) w.tell(.storm_here, .storm);
+        // The dark, the wind, broken homes and an empty kiln all wear people down.
+        const wear = 0.04 + 0.006 * @as(f32, @floatFromInt(w.day())) + 0.2 * w.fury() +
+            0.03 * @as(f32, @floatFromInt(w.brokenCount())) + @as(f32, if (w.rules.contains(.long_days)) 0.045 else 0);
+        w.cheer(-dt * (wear * @as(f32, if (w.has(.music_box)) 0.6 else 1) + @as(f32, if (w.fuel <= 0) 1.6 else 0)));
+        if (before > w.warning() and w.stormIn() <= w.warning()) w.tell(if (w.last_storm) .last_storm else .storm_coming, .trouble);
+        if (before > 0 and w.stormIn() <= 0) {
+            w.tell(.storm_here, .storm);
+            w.next_break = w.time + 4;
+        }
+        if (w.stormIn() <= 0 and w.stormLeft() > 3 and w.time >= w.next_break) w.breakSomething();
         if (w.stormLeft() > 0) return;
         w.tell(.storm_over, .dawn);
         w.cheer(4);
         w.storms += 1;
-        if (w.last_storm and !w.won) {
+        if (w.last_storm and !w.won and w.kiln().works() and w.fuel > 0 and w.rescued() == w.folk.len) {
             w.won = true;
             w.phase = .won;
             w.emit(.won, w.player.pos);
         }
         w.last_storm = false;
+        w.storm = w.pickStorm();
         w.storm_at = w.time + 135;
         w.storm_len = @min(42, 22 + 5 * @as(f32, @floatFromInt(w.storms)));
+    }
+
+    /// Wind and ice put one building out of action at a time.
+    fn breakSomething(w: *World) void {
+        const careful: f32 = if (w.has(.storm_glass)) 1.8 else 1;
+        const early: f32 = if (w.storms == 0) 1.6 else 1;
+        w.next_break = w.time + w.storm.traits().breaks * careful * early;
+        var count: usize = 0;
+        for (w.pads) |p| count += @intFromBool(p.breakable());
+        if (count == 0) return;
+        // The first blast and the last gust hit the kiln, even if the other damage is elsewhere.
+        if (w.last_storm and (w.stormIn() > -5 or w.stormLeft() < 12) and w.kiln().works()) {
+            w.damagePad(&w.pads[0]);
+            return;
+        }
+        var pick = w.rng.random().uintLessThan(usize, count);
+        for (&w.pads) |*p| {
+            if (!p.breakable()) continue;
+            if (pick > 0) {
+                pick -= 1;
+                continue;
+            }
+            w.damagePad(p);
+            return;
+        }
+    }
+
+    fn damagePad(w: *World, p: *Pad) void {
+        p.broken = mend_time;
+        w.broke = p.kind;
+        w.tell(.broken, .crack);
+    }
+
+    fn mend(w: *World, p: *Pad, work: f32) void {
+        p.broken -= work;
+        if (p.broken > 0) return;
+        p.broken = 0;
+        p.age = 0;
+        w.broke = p.kind;
+        w.cheer(1);
+        w.tell(.mended, .build);
     }
 
     /// Everyone eats at nightfall. A missed supper hurts, a second one makes people ill.
     fn supper(w: *World) void {
         const pot = &w.stations[kettle].out;
+        const each: u16 = if (w.rules.contains(.second_helpings)) 2 else 1;
         var missed: f32 = 0;
         for (&w.folk) |*f| {
             if (f.frozen) continue;
-            if (pot.* > 0) {
-                pot.* -= 1;
-                f.hungry = false;
+            const extra: u16 = @intFromBool(f.ill and w.rules.contains(.sickbed_soup));
+            if (pot.* < each + extra) {
+                if (f.hungry) w.fallIll(f, .ill);
+                f.hungry = true;
+                missed += 1;
                 continue;
             }
-            if (f.hungry) w.fallIll(f, .ill);
-            f.hungry = true;
-            missed += 1;
+            pot.* -= each + extra;
+            f.hungry = false;
         }
         if (w.rescued() == 0) return;
+        w.cheer(2.5 * @as(f32, @floatFromInt(w.gifts(.singer))));
+        if (w.rules.contains(.evening_songs)) w.cheer(5);
+        if (w.rules.contains(.thin_soup)) w.cheer(-4);
         w.cheer(if (missed > 0) -4 * missed else 3);
         w.tell(if (missed > 0) .hungry else .fed, if (missed > 0) .trouble else .supper);
     }
 
-    /// Nights without a bed leave some folk ill in the morning.
+    /// Nights without a bed leave some folk ill. Every other morning the village has a question.
     fn wakeUp(w: *World) void {
         var bed = w.beds();
         for (&w.folk) |*f| {
             if (!f.fit()) continue;
             if (bed > 0) bed -= 1 else if (w.rng.random().float(f32) < 0.45) w.fallIll(f, .no_beds);
         }
+        if (w.day() < 3 or w.day() % 2 == 0 or w.asked >= w.order.len) return;
+        w.dilemma = content.dilemmas[w.order[w.asked]];
+        w.asked += 1;
+        w.emit(.gather_round, w.player.pos);
+    }
+
+    /// Answers the open question. The rule stays for the rest of the game.
+    pub fn choose(w: *World, option: u1) void {
+        const d = w.dilemma orelse return;
+        w.rules.insert(d.options[option]);
+        w.dilemma = null;
+        w.tell(.decided, .build);
     }
 
     fn fallIll(w: *World, f: *Folk, why: News) void {
-        f.job = .sick;
-        f.timer = 0;
-        f.carrying = 0;
+        if (f.ill) return;
+        f.ill = true;
+        f.healing = 0;
         f.exposure = 0;
+        if (!w.rules.contains(.light_duty)) {
+            f.job = .sick;
+            f.carrying = 0;
+        }
         w.cheer(-4);
         w.tell(why, .trouble);
     }
@@ -605,10 +851,10 @@ pub const World = struct {
             w.defeat = .spirit;
             w.emit(.lost, w.player.pos);
         }
-        if (w.won or w.last_storm or !w.kiln().done() or w.rescued() < w.folk.len) return;
-        // The finished settlement has to prove itself against one long blizzard.
+        if (w.phase != .playing or w.won or w.last_storm or w.stormIn() < 0 or !w.kiln().done() or w.rescued() < w.folk.len) return;
         w.last_storm = true;
-        w.storm_at = @max(w.time, w.storm_at + if (w.stormIn() < 0) w.storm_len else 0) + storm_warning + 5;
+        w.storm = .last;
+        w.storm_at = w.time + w.warning() + 1;
         w.storm_len = 60;
     }
 
@@ -620,12 +866,14 @@ pub const World = struct {
         for (&w.nodes) |*n| {
             n.shake = @max(0, n.shake - dt * 2.2);
             if (n.alive()) continue;
-            n.respawn -= dt;
+            n.respawn -= if (n.kind == .root and w.has(.seed_pouch)) 2 * dt else dt;
             if (n.respawn <= 0) n.hp = nodeHp(n.kind);
         }
     }
 
     fn updateStation(w: *World, s: *Station, dt: f32) void {
+        s.running = false;
+        if (w.working(s.kind) == 0) return;
         const engine: f32 = switch (w.levelOf(s.kind)) {
             0, 1 => 0,
             2 => 1,
@@ -638,7 +886,7 @@ pub const World = struct {
         if (s.work < 1) return;
         s.work = 0;
         s.in -= 1;
-        s.out += s.yield;
+        s.out += if (s.makes == .soup) w.bowls() else s.yield;
         w.emit(.deposit, s.outPos());
     }
 
@@ -648,7 +896,11 @@ pub const World = struct {
         const due = w.rope_clock >= 1.1;
         if (due) w.rope_clock = 0;
         for (&w.stations) |*s| {
-            if (w.levelOf(s.rope) == 0) continue;
+            if (w.working(s.rope) == 0) {
+                s.line_in.run(false, dt);
+                s.line_out.run(false, dt);
+                continue;
+            }
             const bring = s.in < tray_cap and w.stock.get(s.takes) > reserve(s.takes);
             const clear = s.makes != .soup and s.out > 0 and w.stock.get(s.makes) < w.storage();
             s.line_in.run(bring, dt);
@@ -672,7 +924,7 @@ pub const World = struct {
         if (strength > 0.05) {
             p.still = 0;
             const dir = move.norm();
-            p.pos = p.pos.add(dir.mul(7.5 * strength * dt));
+            p.pos = p.pos.add(dir.mul(w.walkSpeed() * strength * dt));
             p.yaw = turn(p.yaw, std.math.atan2(dir.x, dir.y), dt * 12);
             const stride = @floor(p.walk / std.math.pi);
             p.walk += dt * 11 * strength;
@@ -683,8 +935,7 @@ pub const World = struct {
         if (w.isWarm(p.pos)) {
             p.warmth = @min(100, p.warmth + dt * 24);
         } else {
-            const cloak: f32 = @floatFromInt(w.levelOf(.cloak));
-            p.warmth -= dt * (3.8 + 2.8 * w.darkness() + 7 * w.fury()) / (1 + 0.4 * cloak);
+            p.warmth -= dt * w.chillRate(w.heatGap(p.pos));
         }
         if (p.warmth <= 0) {
             if (w.fuel <= 0) {
@@ -700,7 +951,9 @@ pub const World = struct {
         }
 
         p.working = false;
-        w.gather(dt);
+        w.repair(dt);
+        if (!p.working) w.excavate(dt);
+        if (!p.working) w.gather(dt);
         if (!p.working) w.workBench(dt);
         w.transfer -= dt;
         if (w.transfer <= 0 and w.exchange()) w.transfer = transfer_period;
@@ -724,6 +977,29 @@ pub const World = struct {
         return p.swing < before;
     }
 
+    /// Standing next to something broken mends it.
+    fn repair(w: *World, dt: f32) void {
+        for (&w.pads) |*pad| {
+            if (pad.broken <= 0) continue;
+            const spot = footprint(pad.*) orelse Circle{ .pos = .{}, .radius = 3 };
+            if (spot.pos.dist(w.player.pos) > spot.radius + 1.8) continue;
+            if (w.swing(spot.pos, dt)) w.emit(.craft, spot.pos);
+            return w.mend(pad, dt);
+        }
+    }
+
+    fn excavate(w: *World, dt: f32) void {
+        for (&w.sites) |*site| {
+            if (site.open() or site.pos.dist(w.player.pos) > 2.3) continue;
+            if (w.swing(site.pos, dt)) w.emit(.dig, site.pos);
+            site.dug += dt;
+            if (!site.open()) return;
+            w.found = site.relic;
+            w.cheer(5);
+            return w.tell(.relic, .relic);
+        }
+    }
+
     fn gather(w: *World, dt: f32) void {
         const p = &w.player;
         if (p.count >= w.capacity()) return;
@@ -739,7 +1015,7 @@ pub const World = struct {
     /// Standing at a bench works it, faster than folk do.
     fn workBench(w: *World, dt: f32) void {
         for (&w.stations) |*s| {
-            if (w.levelOf(s.kind) != 1 or !s.canWork() or s.benchPos().dist(w.player.pos) > 1.4) continue;
+            if (w.working(s.kind) != 1 or !s.canWork() or s.benchPos().dist(w.player.pos) > 1.4) continue;
             s.hands = 1.7;
             if (w.swing(s.pos, dt)) w.emit(.craft, s.pos);
         }
@@ -864,12 +1140,27 @@ pub const World = struct {
     /// Working speed of a villager: beds and spirit help, hunger hurts.
     fn pace(w: *const World, f: *const Folk) f32 {
         const rested = @min(1, @as(f32, @floatFromInt(w.beds())) / @as(f32, @floatFromInt(@max(1, w.rescued()))));
-        return (0.7 + 0.2 * rested + 0.3 * w.spirit / 100) * (if (f.hungry) @as(f32, 0.6) else 1);
+        const fed: f32 = if (f.hungry) 0.6 else if (w.rules.contains(.second_helpings)) 1.25 else 1;
+        const health: f32 = if (f.ill) 0.5 else 1;
+        const day_shift: f32 = if (w.rules.contains(.early_nights)) 1.25 else 1;
+        return (0.7 + 0.2 * rested + 0.3 * w.spirit / 100) * fed * health * day_shift * w.either(.long_days, 1.2, .evening_songs, 0.9);
+    }
+
+    fn folkLoad(w: *const World, f: *const Folk) u16 {
+        const load: u16 = if (w.rules.contains(.heavy_loads)) 5 else if (w.rules.contains(.light_feet)) 2 else 3;
+        return if (f.job == .gather and f.gifted(f.kind)) load + 2 else load;
     }
 
     /// Picks what the settlement needs most: heat, then the production chain, then raw goods.
     fn pickJob(w: *World, f: *Folk) void {
-        const braced = w.stormIn() < storm_warning;
+        if (f.skill == .carpenter) for (w.pads, 0..) |p, i| {
+            const spot = footprint(p) orelse Circle{ .pos = .{}, .radius = 3 };
+            if (p.broken <= 0 or !w.safeToWork(spot.pos)) continue;
+            f.job = .mend;
+            f.target = i;
+            return;
+        };
+        const braced = w.stormIn() < w.warning();
         if (w.heat() < @as(f32, if (braced) 0.9 else 0.6) and w.stock.get(.log) > 0 and
             w.workers(.stoke) < @as(usize, if (w.heat() < 0.4) 2 else 1))
         {
@@ -877,10 +1168,11 @@ pub const World = struct {
             f.kind = .log;
             return;
         }
+        if (w.isNight() and w.rules.contains(.early_nights)) return;
         // Some folk always stay on raw goods, or the whole chain runs dry.
         const chain = w.workers(.craft) + w.workers(.haul);
         if (chain * 2 < w.rescued()) {
-            const order: [3]usize = if (w.foodShort()) .{ kettle, saw, mason } else .{ saw, mason, kettle };
+            const order: [3]usize = if (w.foodShort() or f.skill == .cook) .{ kettle, saw, mason } else .{ saw, mason, kettle };
             for (order) |i| if (w.joinChain(f, i)) return;
         }
         w.pickNode(f);
@@ -888,7 +1180,7 @@ pub const World = struct {
 
     fn joinChain(w: *World, f: *Folk, i: usize) bool {
         const s = w.stations[i];
-        const level = w.levelOf(s.kind);
+        const level = w.working(s.kind);
         if (level == 0 or !w.safeToWork(s.benchPos())) return false;
         var crafters: usize = 0;
         var inbound: u16 = 0;
@@ -897,7 +1189,7 @@ pub const World = struct {
             if (o.frozen or o.target != i) continue;
             if (o.job == .craft) crafters += 1;
             if (o.job == .haul and o.outbound) outbound += 1;
-            if (o.job == .haul and !o.outbound) inbound += folk_load;
+            if (o.job == .haul and !o.outbound) inbound += 3;
         }
         f.target = i;
         if (level == 1 and s.canWork() and crafters == 0) {
@@ -906,7 +1198,7 @@ pub const World = struct {
             f.timer = 0;
             return true;
         }
-        if (w.levelOf(s.rope) > 0) return false;
+        if (w.working(s.rope) > 0) return false;
         const enough = s.out + w.stock.get(s.makes) >= w.storage();
         if (!enough and s.in + inbound < 6 and w.stock.get(s.takes) > reserve(s.takes)) {
             f.job = .haul;
@@ -931,7 +1223,7 @@ pub const World = struct {
             if (i == .root and w.levelOf(.kettle) == 0) continue;
             var coming: u16 = 0;
             for (w.folk) |o| {
-                if (!o.frozen and o.job == .gather and o.kind == i) coming += folk_load;
+                if (!o.frozen and o.job == .gather and o.kind == i) coming += 3;
             }
             // Before the warehouse stands, logs can only go straight into the kiln.
             const share: f32 = switch (i) {
@@ -942,7 +1234,7 @@ pub const World = struct {
             const fill = if (w.levelOf(.warehouse) == 0)
                 w.heat() + 0.2
             else
-                @as(f32, @floatFromInt(w.stock.get(i) + coming)) / (@as(f32, @floatFromInt(w.storage())) * share);
+                @as(f32, @floatFromInt(w.stock.get(i) + coming)) / (@as(f32, @floatFromInt(w.storage())) * share * @as(f32, if (f.gifted(i)) 1.8 else 1));
             if (fill >= best_fill) continue;
             f.target = w.freeNode(f, i) orelse continue;
             best = i;
@@ -969,7 +1261,7 @@ pub const World = struct {
 
     /// At night and in blizzards folk only work inside the light.
     fn safeToWork(w: *const World, pos: Vec2) bool {
-        return (!w.isNight() and w.stormIn() > 4) or w.isWarm(pos);
+        return ((!w.isNight() or w.rules.contains(.lamp_shifts)) and w.stormIn() > 4) or w.isWarm(pos);
     }
 
     fn updateFolk(w: *World, f: *Folk, dt: f32) void {
@@ -980,9 +1272,14 @@ pub const World = struct {
             f.chill += dt;
             if (f.chill > 20) return w.refreeze(f);
         } else f.chill = 0;
-        f.exposure = if (warm) @max(0, f.exposure - dt * 3) else f.exposure + dt * (1 + 3 * w.fury());
-        if (f.job == .sick) return w.recover(f, dt);
-        if (f.exposure > 45) return w.fallIll(f, .ill);
+        f.exposure = if (warm) @max(0, f.exposure - dt * 3) else f.exposure + dt * (1 + 3 * w.bite()) * @as(f32, if (w.rules.contains(.lamp_shifts)) 1.8 else 1);
+        if (f.ill) {
+            w.heal(f, dt);
+            if (f.job == .sick or f.frozen) return;
+        }
+        if (!f.ill and f.exposure > 45) return w.fallIll(f, .ill);
+        if (w.isNight() and w.rules.contains(.early_nights) and f.carrying == 0 and
+            (f.job == .gather or f.job == .craft or f.job == .haul)) f.job = .rest;
 
         if (f.job == .rest) w.pickJob(f);
         if (f.carrying > 0) return w.deliver(f, dt);
@@ -991,26 +1288,43 @@ pub const World = struct {
             .gather => w.harvest(f, dt),
             .craft => w.craft(f, dt),
             .haul, .stoke => w.collect(f, dt),
+            .mend => w.carpentry(f, dt),
             .sick => unreachable,
         }
     }
 
     fn refreeze(w: *World, f: *Folk) void {
-        f.* = .{ .pos = f.pos, .tint = f.tint, .yaw = f.yaw };
+        f.* = .{ .pos = f.pos, .tint = f.tint, .skill = f.skill, .yaw = f.yaw };
         w.cheer(-10);
         w.tell(.refrozen, .trouble);
     }
 
     /// The infirmary heals quickly. Without one the sick lie by the kiln and may freeze over again.
-    fn recover(w: *World, f: *Folk, dt: f32) void {
-        const cared = w.levelOf(.infirmary) > 0;
-        const bed = if (cared) infirmary_door.add(ringSpot(f.tint, 1.3)) else ringSpot(f.tint, 5.6);
-        if (!w.walkTo(f, bed, 0.6, dt)) return;
-        f.timer += dt;
-        if (f.timer < @as(f32, if (cared) 18 else 60)) return;
+    fn heal(w: *World, f: *Folk, dt: f32) void {
+        const cared = w.working(.infirmary) > 0;
+        if (f.job == .sick) {
+            const bed = if (cared) infirmary_door.add(ringSpot(f.tint, 1.3)) else ringSpot(f.tint, 5.6);
+            if (!w.walkTo(f, bed, 0.6, dt)) return;
+        }
+        const helped: f32 = if (w.gifts(.healer) > 0) 1.6 else 1;
+        f.healing += dt * helped * w.either(.sickbed_soup, 2, .light_duty, 0.5);
+        if (f.healing < @as(f32, if (cared) 18 else 60)) return;
         if (!cared and w.rng.random().float(f32) < 0.25) return w.refreeze(f);
-        f.job = .rest;
+        f.ill = false;
+        if (f.job == .sick) f.job = .rest;
         w.tell(.healed, .rescue);
+    }
+
+    fn carpentry(w: *World, f: *Folk, dt: f32) void {
+        const pad = &w.pads[f.target];
+        const spot = footprint(pad.*) orelse Circle{ .pos = .{}, .radius = 3 };
+        if (pad.broken <= 0 or !w.safeToWork(spot.pos)) {
+            f.job = .rest;
+            return;
+        }
+        if (!w.walkTo(f, spot.pos, spot.radius + 1, dt)) return;
+        if (w.labour(f, spot.pos, dt)) w.emit(.craft, spot.pos);
+        w.mend(pad, dt * 0.7 * w.pace(f));
     }
 
     fn harvest(w: *World, f: *Folk, dt: f32) void {
@@ -1021,8 +1335,8 @@ pub const World = struct {
         }
         if (!w.walkTo(f, node.pos, 1.85, dt)) return;
         if (!w.labour(f, node.pos, dt)) return;
-        if (w.strike(node, 1, f.pos)) {
-            f.carrying = folk_load;
+        if (w.strike(node, if (f.gifted(f.kind)) 2 else 1, f.pos)) {
+            f.carrying = w.folkLoad(f);
             w.fly(f.kind, node.pos, 1, f.pos, 2);
         }
     }
@@ -1039,12 +1353,13 @@ pub const World = struct {
 
     fn craft(w: *World, f: *Folk, dt: f32) void {
         const s = &w.stations[f.target];
-        if (!s.canWork() or w.levelOf(s.kind) != 1 or !w.safeToWork(s.benchPos())) {
+        if (!s.canWork() or w.working(s.kind) != 1 or !w.safeToWork(s.benchPos())) {
             f.job = .rest;
             return;
         }
         if (!w.walkTo(f, s.benchPos(), 0.5, dt)) return;
-        s.hands = @max(s.hands, w.pace(f));
+        const knack: f32 = if ((f.skill == .cook and s.makes == .soup) or (f.skill == .carpenter and s.makes == .plank)) 2 else 1;
+        s.hands = @max(s.hands, w.pace(f) * knack);
         if (w.labour(f, s.pos, dt)) w.emit(.craft, s.pos);
     }
 
@@ -1058,7 +1373,7 @@ pub const World = struct {
             return;
         }
         if (!w.walkTo(f, if (from_tray) s.outPos() else pilePos(f.kind), 1.2, dt)) return;
-        f.carrying = @min(folk_load, source.*);
+        f.carrying = @min(w.folkLoad(f), source.*);
         source.* -= f.carrying;
     }
 
@@ -1085,7 +1400,8 @@ pub const World = struct {
         const to = goal.sub(f.pos);
         if (to.len() <= reach) return true;
         const dir = to.norm();
-        const speed: f32 = if (f.job == .sick) 2.2 else 4.2 * w.pace(f);
+        const legs: f32 = if (f.skill == .runner) 1.5 else 1;
+        const speed = w.footing() * if (f.job == .sick) 2.2 else 4.2 * w.pace(f) * legs * w.either(.heavy_loads, 0.85, .light_feet, 1.33);
         f.pos = w.collide(f.pos.add(dir.mul(speed * dt)), false);
         f.yaw = turn(f.yaw, std.math.atan2(dir.x, dir.y), dt * 8);
         f.walk += dt * 9;
@@ -1132,6 +1448,12 @@ pub fn pilePos(i: Item) Vec2 {
         .block => .{ .x = 9, .y = 14 },
         .soup => stations_init[kettle].outPos(),
     };
+}
+
+/// Turns far-off places around the camp so every valley is laid out differently.
+fn turned(pos: Vec2, angle: f32) Vec2 {
+    if (pos.len() < outlands) return pos;
+    return .{ .x = pos.x * @cos(angle) - pos.y * @sin(angle), .y = pos.x * @sin(angle) + pos.y * @cos(angle) };
 }
 
 fn reserve(i: Item) u16 {
@@ -1183,6 +1505,7 @@ pub fn playByHints(w: *World, limit: f32, idle: f32) void {
     while (w.time < limit and w.phase == .playing) {
         const to = w.objective().pos.sub(w.player.pos);
         const busy = @mod(w.time, 30) >= 30 * idle;
+        if (w.dilemma != null) w.choose(@intCast(w.rng.random().uintLessThan(u8, 2)));
         w.update(if (busy and to.len() > 0.3) to.norm() else .{}, 1.0 / 30.0);
     }
 }
@@ -1194,8 +1517,8 @@ fn findPad(w: *World, kind: PadKind) *Pad {
 
 /// A settlement with everyone awake and the whole chain built to the given level.
 fn staffed(seed: u64, level: u8) World {
-    var w: World = .init(seed);
-    for (&w.folk) |*f| f.* = .{ .pos = ringSpot(f.tint, 6), .tint = f.tint, .frozen = false };
+    var w: World = .init(seed, .pinehollow);
+    for (&w.folk) |*f| f.* = .{ .pos = ringSpot(f.tint, 6), .tint = f.tint, .skill = .singer, .frozen = false };
     for (&w.pads) |*p| {
         if (p.kind != .kiln and p.kind != .lantern) p.level = @min(level, p.max_level);
     }
@@ -1209,23 +1532,22 @@ test {
 }
 
 test "following the on-screen hints wins the game" {
-    // The last two once walked in circles past the drop-off pad.
-    for ([_]u64{ 0, 1, 2, 115, 125 }) |seed| {
-        var w: World = .init(seed);
+    for (std.enums.values(Valley)) |valley| for ([_]u64{ 1, 2 }) |seed| {
+        var w: World = .init(seed, valley);
         playByHints(&w, 60 * 60, 0);
-        errdefer std.debug.print("seed {d}: {t} at {d:.0}s, kiln {d}, rescued {d}, hint '{s}'\n", .{ seed, w.phase, w.time, w.kiln().level, w.rescued(), w.objective().text });
+        errdefer std.debug.print("{t} seed {d}: {t} at {d:.0}s, kiln {d}, rescued {d}, hint '{s}'\n", .{ valley, seed, w.phase, w.time, w.kiln().level, w.rescued(), w.objective().text });
         try std.testing.expectEqual(Phase.won, w.phase);
-    }
+    };
 }
 
 test "doing nothing loses" {
-    var w: World = .init(1);
+    var w: World = .init(1, .pinehollow);
     while (w.time < 60 * 10 and w.phase == .playing) w.update(.{}, 1.0 / 30.0);
     try std.testing.expectEqual(Phase.lost, w.phase);
 }
 
 test "a hut refuses raw logs and takes exactly its planks" {
-    var w: World = .init(1);
+    var w: World = .init(1, .pinehollow);
     findPad(&w, .sawmill).level = 1;
     const hut = findPad(&w, .hut);
     w.player.pos = hut.pos;
@@ -1239,7 +1561,7 @@ test "a hut refuses raw logs and takes exactly its planks" {
 }
 
 test "the kiln stays locked until its buildings stand" {
-    var w: World = .init(1);
+    var w: World = .init(1, .pinehollow);
     w.player.pos = w.kiln().pos;
     w.player.count = 8;
     @memset(w.player.load[0..8], .plank);
@@ -1252,7 +1574,7 @@ test "the kiln stays locked until its buildings stand" {
 }
 
 test "a station needs hands at level one and runs itself at level two" {
-    var w: World = .init(1);
+    var w: World = .init(1, .pinehollow);
     const mill = findPad(&w, .sawmill);
     mill.level = 1;
     w.stations[saw].in = 5;
@@ -1279,7 +1601,7 @@ test "folk and ropeways fill the warehouse but never a building site" {
 }
 
 test "walking past the drop-off keeps the pack, stopping empties it" {
-    var w: World = .init(1);
+    var w: World = .init(1, .pinehollow);
     findPad(&w, .warehouse).level = 1;
     w.player.pos = drop_pos.add(.{ .x = -4 });
     w.player.count = 5;
@@ -1292,7 +1614,7 @@ test "walking past the drop-off keeps the pack, stopping empties it" {
 }
 
 test "a ropeway turns while it has goods and rests when it has none" {
-    var w: World = .init(1);
+    var w: World = .init(1, .pinehollow);
     findPad(&w, .rope_saw).level = 1;
     w.stock.set(.log, fuel_reserve + 5);
     for (0..60) |_| w.update(.{}, 1.0 / 30.0);
@@ -1310,16 +1632,58 @@ test "missed suppers cost spirit and then health" {
     const spirit = w.spirit;
     w.supper();
     try std.testing.expect(w.spirit < spirit);
-    try std.testing.expectEqual(0, w.workers(.sick));
+    try std.testing.expectEqual(0, w.sick());
     w.supper();
-    try std.testing.expectEqual(w.folk.len, w.workers(.sick));
+    try std.testing.expectEqual(w.folk.len, w.sick());
 }
 
 test "there is always room to walk between trees" {
     for (0..20) |seed| {
-        const w: World = .init(seed);
+        const w: World = .init(seed, @fromBackingInt(@intCast(seed % 4)));
         for (w.nodes, 0..) |a, i| for (w.nodes[0..i]) |b| {
             try std.testing.expect(a.pos.dist(b.pos) > node_radius * 2);
         };
     }
+}
+
+test "every valley places the same number of nodes" {
+    for (std.enums.values(Valley)) |v| {
+        const land = v.profile();
+        try std.testing.expectEqual(node_count, land.trees + land.rocks + land.roots);
+    }
+}
+
+test "a question stops the clock until it is answered, and the rule sticks" {
+    var w: World = .init(1, .pinehollow);
+    w.dilemma = content.dilemmas[3];
+    w.update(.{}, 1);
+    try std.testing.expectEqual(0, w.time);
+    const before = w.burnRate();
+    w.choose(1);
+    try std.testing.expect(w.rules.contains(.banked_embers));
+    try std.testing.expect(w.burnRate() < before);
+    w.update(.{}, 0.1);
+    try std.testing.expect(w.time > 0);
+}
+
+test "a broken hut loses its beds until someone mends it" {
+    var w: World = .init(1, .pinehollow);
+    const hut = findPad(&w, .hut);
+    hut.level = 1;
+    hut.broken = mend_time;
+    try std.testing.expectEqual(0, w.beds());
+    w.player.pos = hut.pos.add(.{ .y = 1.5 });
+    for (0..30 * 4) |_| w.update(.{}, 1.0 / 30.0);
+    try std.testing.expectEqual(3, w.beds());
+}
+
+test "far relics are out of reach until a lantern or cloak helps" {
+    var w: World = .init(1, .pinehollow);
+    const site = &w.sites[0];
+    try std.testing.expect(!w.canReach(site.pos));
+    findPad(&w, .cloak).level = 3;
+    try std.testing.expect(w.canReach(site.pos));
+    w.player.pos = site.pos;
+    for (0..30 * 4) |_| w.update(.{}, 1.0 / 30.0);
+    try std.testing.expect(w.has(site.relic));
 }

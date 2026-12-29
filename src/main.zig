@@ -21,7 +21,8 @@ pub fn main() !void {
     defer overlay.deinit();
     var sounds: sound.Sounds = .init();
     defer sounds.deinit();
-    var world = newWorld();
+    var valley: game.Valley = .pinehollow;
+    var world = newWorld(valley);
     var mode: hud.Mode = .intro;
     var tick: f32 = 0;
     var camera_pos = world.player.pos;
@@ -35,8 +36,16 @@ pub fn main() !void {
         const enter = rl.isKeyPressed(.enter) or rl.isKeyPressed(.space);
         const cancel = rl.isKeyPressed(.escape) or rl.isKeyPressed(.p);
         switch (mode) {
-            .intro => if (enter) {
-                mode = .play;
+            .intro => {
+                const prev = rl.isKeyPressed(.left) or rl.isKeyPressed(.a);
+                const next = rl.isKeyPressed(.right) or rl.isKeyPressed(.d);
+                if (prev != next) {
+                    const valleys = std.enums.values(game.Valley);
+                    valley = valleys[(@as(usize, @backingInt(valley)) + if (next) @as(usize, 1) else valleys.len - 1) % valleys.len];
+                    world = newWorld(valley);
+                    camera_pos = world.player.pos;
+                }
+                if (enter) mode = .play;
             },
             .play => if (cancel or rl.isKeyPressed(.f1) or !rl.isWindowFocused()) {
                 mode = .pause;
@@ -48,13 +57,16 @@ pub fn main() !void {
                 world.phase = .playing;
                 mode = .play;
             } else if (enter or rl.isKeyPressed(.r)) {
-                world = newWorld();
+                world = newWorld(valley);
                 tick = 0;
                 camera_pos = world.player.pos;
-                mode = .play;
+                mode = .intro;
             },
         }
         if (mode == .play) {
+            if (world.dilemma != null) {
+                if (rl.isKeyPressed(.one)) world.choose(0) else if (rl.isKeyPressed(.two)) world.choose(1);
+            }
             const move = movement();
             tick += dt;
             while (tick >= step) : (tick -= step) world.update(move, step);
@@ -90,9 +102,9 @@ fn toggleFullscreen() void {
     send(rl.getWindowHandle(), sel_registerName("toggleFullScreen:"), null);
 }
 
-fn newWorld() game.World {
+fn newWorld(valley: game.Valley) game.World {
     // Raylib overflows on the full i32 range.
-    return .init(@intCast(rl.getRandomValue(0, 1_000_000)));
+    return .init(@intCast(rl.getRandomValue(0, 1_000_000)), valley);
 }
 
 fn movement() game.Vec2 {

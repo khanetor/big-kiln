@@ -11,10 +11,10 @@ pub const Hint = struct { text: [:0]const u8, pos: Vec2 };
 pub fn next(w: *const World) Hint {
     const p = &w.player;
     const warm = w.isWarm(p.pos);
-    if (w.fuel > 0 and !warm and p.warmth < 38) return .{ .text = "You are freezing! Get back to the light", .pos = nearestHeat(w) };
+    if (w.fuel > 0 and !warm and p.warmth < 16 + 1.2 * w.wayBack(p.pos)) return .{ .text = "You are freezing! Get back to the light", .pos = nearestHeat(w) };
     if (p.count > 0 and p.still > 0 and near(w, game.drop_pos) and w.levelOf(.warehouse) > 0) return .{ .text = "Unload at the warehouse", .pos = game.drop_pos };
 
-    const storm_soon = w.stormIn() < game.storm_warning;
+    const storm_soon = w.stormIn() < w.warning();
     const low: f32 = if (storm_soon) 0.75 else 0.45;
     // Keep feeding while already at the kiln, so a visit is worth the walk.
     const feeding = p.pos.len() < game.kiln_feed_radius and p.held(.log) > 0 and w.heat() < 0.92;
@@ -26,8 +26,9 @@ pub fn next(w: *const World) Hint {
             if (w.nearestNode(p.pos, .log, 200)) |n| return .{ .text = "The kiln is fading! Chop wood", .pos = w.nodes[n].pos };
         }
     }
+    if (nearestBroken(w)) |pad| return .{ .text = mendText(pad.kind), .pos = mendSpot(w, pad) };
     // Leaving at the same warmth that sends you back would bounce the hint at the edge of the light.
-    if (warm and p.warmth < 80) return .{ .text = "Warm up before you head out", .pos = p.pos };
+    if (warm and p.warmth < 88) return .{ .text = "Warm up before you head out", .pos = p.pos };
 
     const hint = plan(w);
     if (w.stormIn() < 5 and !w.isWarm(hint.pos))
@@ -38,18 +39,21 @@ pub fn next(w: *const World) Hint {
 fn plan(w: *const World) Hint {
     const p = &w.player;
     const pot = w.stations[game.kettle];
-    if (w.levelOf(.kettle) > 0 and w.foodShort()) {
-        if (pot.in > 0 and w.levelOf(.kettle) == 1 and (p.held(.root) == 0 or !near(w, pot.inPos()))) {
+    if (w.working(.kettle) > 0 and w.foodShort()) {
+        if (pot.in > 0 and w.working(.kettle) == 1 and (p.held(.root) == 0 or !near(w, pot.inPos()))) {
             if (!attended(w, game.kettle)) return .{ .text = "Cook soup before nightfall", .pos = pot.benchPos() };
         } else return bring(w, .root, 5, pot.inPos(), "Bring the roots to the kettle");
     }
-    if (!w.isNight()) for (w.folk) |f| {
-        if (f.frozen and (f.pos.len() < w.kilnRadius() + 14 or lanternNear(w, f.pos)))
-            return .{ .text = "Someone is frozen! Stand close to thaw them", .pos = f.pos };
+    const clear = !w.isNight() and w.stormIn() > 14;
+    if (clear) if (nearestFrozen(w, true)) |pos| {
+        return .{ .text = "Someone is frozen! Stand close to thaw them", .pos = pos };
+    };
+    if (clear and w.kiln().level >= 3) for (w.sites) |site| {
+        if (!site.open() and w.canReach(site.pos)) return .{ .text = "Something glints in the snow. Dig it up", .pos = site.pos };
     };
     const pad = goal(w) orelse {
-        if (w.rescued() < w.folk.len) return .{ .text = "Rescue everyone still frozen", .pos = nearestFrozen(w) };
-        if (w.last_storm) return .{ .text = "Hold out through the last blizzard", .pos = p.pos };
+        if (w.last_storm) return .{ .text = "Hold out! Mend what breaks and feed the kiln", .pos = p.pos };
+        if (w.rescued() < w.folk.len) return .{ .text = "Wait for daylight to rescue the last folk", .pos = p.pos };
         return .{ .text = "The settlement is safe. Enjoy the fire", .pos = p.pos };
     };
     // Hand over whatever is already on your back before fetching the rest.
@@ -90,7 +94,7 @@ fn obtain(w: *const World, item: Item, amount: usize) Hint {
     }
     for (w.stations, 0..) |s, i| {
         if (s.makes != item) continue;
-        const manual = w.levelOf(s.kind) == 1;
+        const manual = w.working(s.kind) == 1;
         if (s.canWork() and manual and !attended(w, i) and (s.in >= amount or s.in >= 6 or s.benchPos().dist(p.pos) < 1.4 or p.held(s.takes) == 0 and s.in >= 3)) {
             return .{ .text = benchText(item), .pos = s.benchPos() };
         }
@@ -130,10 +134,20 @@ fn goal(w: *const World) ?Pad {
         switch (p.kind) {
             .warehouse, .sawmill, .kettle, .pack => return p,
             .hut => if (short_of_beds) return p,
-            .infirmary => if (w.workers(.sick) > 0) return p,
+            .infirmary => if (w.sick() > 0) return p,
             else => {},
         }
     }
+    // Folk too far out in the cold need a lantern near them, or a warmer cloak on you.
+    if (w.kiln().level >= 3 and nearestFrozen(w, true) == null) if (nearestFrozen(w, false)) |lost| {
+        var best: ?Pad = null;
+        for (w.pads) |p| {
+            if (p.kind != .lantern or p.built() or !w.padVisible(p) or w.missing(p) != null or !w.canReach(p.pos)) continue;
+            if (p.pos.dist(lost) < 16 and (best == null or p.pos.dist(lost) < best.?.pos.dist(lost))) best = p;
+        }
+        if (best) |p| return p;
+        for (w.pads) |p| if (p.kind == .cloak and !p.done() and w.padVisible(p) and w.missing(p) == null) return p;
+    };
     if (w.kiln().done()) return null;
     return resolve(w, w.kiln().*, 0);
 }
@@ -151,24 +165,35 @@ fn near(w: *const World, pos: Vec2) bool {
     return pos.dist(w.player.pos) < game.pad_radius;
 }
 
-fn lanternNear(w: *const World, pos: Vec2) bool {
-    for (w.pads) |p| {
-        if (p.kind == .lantern and p.built() and p.pos.dist(pos) < 14) return true;
-    }
-    return false;
-}
-
-fn nearestFrozen(w: *const World) Vec2 {
-    var best: Vec2 = .{};
+fn nearestFrozen(w: *const World, reachable: bool) ?Vec2 {
+    var best: ?Vec2 = null;
     var best_d: f32 = 1000;
     for (w.folk) |f| {
         const d = f.pos.dist(w.player.pos);
-        if (f.frozen and d < best_d) {
-            best = f.pos;
-            best_d = d;
-        }
+        if (!f.frozen or d >= best_d or (reachable and !w.canReach(f.pos))) continue;
+        best = f.pos;
+        best_d = d;
     }
     return best;
+}
+
+/// The kiln comes first; after that, whatever is closest and can be reached.
+fn nearestBroken(w: *const World) ?Pad {
+    if (w.kiln().broken > 0) return w.kiln().*;
+    var best: ?Pad = null;
+    for (w.pads) |p| {
+        if (p.broken <= 0 or !w.canReach(p.pos)) continue;
+        if (best == null or p.pos.dist(w.player.pos) < best.?.pos.dist(w.player.pos)) best = p;
+    }
+    return best;
+}
+
+/// A spot beside the damage, on the side the player comes from.
+fn mendSpot(w: *const World, pad: Pad) Vec2 {
+    const spot = game.footprint(pad) orelse game.Circle{ .pos = .{}, .radius = 3 };
+    const p = w.player.pos;
+    if (spot.pos.dist(p) < spot.radius + 1.5) return p;
+    return spot.pos.add(p.sub(spot.pos).norm().mul(spot.radius + 1));
 }
 
 fn nearestHeat(w: *const World) Vec2 {
@@ -177,7 +202,7 @@ fn nearestHeat(w: *const World) Vec2 {
     var best_d = pos.len() - w.kilnRadius();
     for (w.pads) |p| {
         const d = p.pos.dist(pos) - game.lantern_radius;
-        if (p.kind == .lantern and p.built() and d < best_d) {
+        if (p.kind == .lantern and p.works() and d < best_d) {
             best = p.pos.add(.{ .x = 1.5 });
             best_d = d;
         }
@@ -217,6 +242,17 @@ fn benchText(makes: Item) [:0]const u8 {
         .plank => "Work the saw to cut planks",
         .block => "Work the mason's bench to cut blocks",
         else => "Stir the kettle to cook soup",
+    };
+}
+
+fn mendText(kind: game.PadKind) [:0]const u8 {
+    return switch (kind) {
+        .kiln => "The kiln cracked! Mend it before the fuel is gone",
+        .hut => "A hut roof tore open! Mend it",
+        .lantern => "A lantern blew out! Relight it",
+        .infirmary => "The infirmary is damaged! Mend it",
+        .rope_saw, .rope_mason, .rope_food => "A ropeway iced up! Free it",
+        else => "A station froze up! Mend it",
     };
 }
 

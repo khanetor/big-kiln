@@ -44,12 +44,12 @@ pub const Hud = struct {
             h.hint(w, sw, sh);
             h.alerts(w, sw, time);
         }
-        if (mode != .play) h.dialog(w, mode, sw, sh);
+        if (mode != .play) h.dialog(w, mode, sw, sh) else if (w.dilemma) |d| h.council(d, sw, sh);
     }
 
     fn dayCard(h: Hud, w: *const game.World) void {
         var buf: [64]u8 = undefined;
-        card(14, 14, 196, 214);
+        card(14, 14, 196, 238);
         h.text(line(&buf, "DAY {d}", .{w.day()}), 30, 24, 24, art.snow, .left);
         const night = w.isNight();
         h.text(if (night) "NIGHT" else "DAY", 194, 28, 17, if (night) art.ice else art.amber, .right);
@@ -66,12 +66,13 @@ pub const Hud = struct {
                 .haul => "Hauling",
                 .craft => "Crafting",
                 .stoke => "Stoking",
+                .mend => "Mending",
                 .sick => "Sick",
             }, 54, y, 16, quiet, .left);
-            const count = w.workers(job);
+            const count = if (job == .sick) w.sick() else w.workers(job);
             h.text(line(&buf, "{d}", .{count}), 194, y, 16, if (job == .sick and count > 0) danger else art.snow, .right);
         }
-        if (w.stormIn() > 0) h.text(line(&buf, "Blizzard in {d}s", .{seconds(w.stormIn())}), 112, 203, 16, art.ice, .center);
+        if (w.stormIn() > 0) h.text(line(&buf, "Blizzard in {d}s", .{seconds(w.stormIn())}), 112, 229, 16, art.ice, .center);
     }
 
     /// The pack and everything in store, always at the top centre.
@@ -103,8 +104,8 @@ pub const Hud = struct {
             for (w.stations) |s| {
                 if (s.makes == item) count += s.out;
             }
-            const hungry = item == .soup and count < w.rescued();
-            const value = if (item == .soup) line(&buf, "{d} of {d}", .{ count, w.rescued() }) else line(&buf, "{d}", .{count});
+            const hungry = item == .soup and count < w.appetite();
+            const value = if (item == .soup) line(&buf, "{d} of {d}", .{ count, w.appetite() }) else line(&buf, "{d}", .{count});
             h.text(value, x + (step - 8) / 2, 39, 19, if (hungry) danger else art.snow, .center);
         }
     }
@@ -129,24 +130,24 @@ pub const Hud = struct {
 
     /// Blizzard countdown and the latest announcement.
     fn alerts(h: Hud, w: *const game.World, sw: f32, time: f32) void {
-        var buf: [64]u8 = undefined;
+        var buf: [128]u8 = undefined;
         const raging = w.stormIn() <= 0;
-        if (raging or w.stormIn() < game.storm_warning) {
-            const message = if (raging)
-                line(&buf, "BLIZZARD!  {d}s left", .{seconds(w.stormLeft())})
-            else
-                line(&buf, "Blizzard hits in {d}s. Stock the kiln!", .{seconds(w.stormIn())});
+        if (raging or w.stormIn() < w.warning()) {
+            const message = line(&buf, "{s} {s} {d}s", .{ w.storm.name(), if (raging) "- ends in" else "- hits in", seconds(if (raging) w.stormLeft() else w.stormIn()) });
             h.text(message, sw / 2, 78, 27 + 1.5 * @sin(time * 6), if (raging) art.ice else art.amber, .center);
         }
+        const until_supper = game.day_len - @mod(w.time, game.day_len + game.night_len);
+        const short = w.appetite() -| w.stations[game.kettle].out;
+        if (until_supper > 0 and until_supper <= 20 and short > 0)
+            h.text(line(&buf, "Supper in {d}s: {d} bowls short", .{ seconds(until_supper), short }), sw / 2, 145, 19, art.amber, .center);
         if (w.news == .none or w.news_age > 6) return;
         const bad = switch (w.news) {
-            .fed, .healed, .storm_over => false,
+            .fed, .healed, .storm_over, .mended, .relic, .decided => false,
             else => true,
         };
         h.text(switch (w.news) {
             .none => "",
-            .storm_coming => "A blizzard is on its way. Everyone will need the light",
-            .storm_here => "The blizzard is here. The kiln burns twice as fast",
+            .storm_coming, .storm_here => w.storm.advice(),
             .storm_over => "The blizzard has passed. Spirits lift",
             .last_storm => "The last and longest blizzard is coming. Survive it to win",
             .fed => "Everyone had soup tonight",
@@ -156,6 +157,10 @@ pub const Hud = struct {
             .healed => "Someone has recovered",
             .refrozen => "Someone froze over again",
             .spirit_low => "The folk are losing heart. Feed, house and warm them",
+            .broken => line(&buf, "{s} damaged! Stand beside it to mend", .{padName(w.broke)}),
+            .mended => line(&buf, "{s} mended", .{padName(w.broke)}),
+            .relic => line(&buf, "Found {s}! {s}", .{ w.found.name(), w.found.gift() }),
+            .decided => "The village has chosen. The new rule is in effect",
         }, sw / 2, 116, 21, if (bad) danger else art.teal, .center);
     }
 
@@ -202,6 +207,15 @@ pub const Hud = struct {
     fn labels(h: Hud, w: *const game.World, camera: rl.Camera3D, sw: f32, sh: f32) void {
         var buf: [64]u8 = undefined;
         for (w.pads) |p| {
+            if (p.broken > 0) {
+                const spot = game.footprint(p) orelse game.Circle{ .pos = .{}, .radius = 3 };
+                const marker = project(spot.pos, if (p.kind == .kiln) 6 else 3.8, camera);
+                if (inside(marker, sw, sh)) {
+                    h.text("MEND", marker.x, marker.y - 21, 19, danger, .center);
+                    bar(marker.x - 30, marker.y, 60, 8, 1 - p.broken / game.mend_time, art.amber);
+                }
+                continue;
+            }
             if (!w.padVisible(p) or p.done()) continue;
             const at = project(p.pos, 0.2, camera);
             if (!inside(at, sw, sh)) continue;
@@ -238,9 +252,18 @@ pub const Hud = struct {
             if (inside(drop, sw, sh)) h.text("DROP OFF", drop.x, drop.y - 10, 17, art.snow, .center);
         }
         for (w.folk) |f| {
-            if (!f.frozen or f.thaw == 0) continue;
             const at = project(f.pos, 3.9, camera);
-            bar(at.x - 34, at.y, 68, 14, f.thaw / game.thaw_time, art.amber);
+            if (!inside(at, sw, sh) or f.pos.dist(w.player.pos) > (if (f.frozen) @as(f32, 12) else 3)) continue;
+            h.text(line(&buf, "{s} - {s}", .{ f.name(), f.skill.name() }), at.x, at.y - 20, 16, if (f.frozen) art.ice else art.teal, .center);
+            if (f.frozen and f.thaw > 0) bar(at.x - 34, at.y, 68, 10, f.thaw / game.thaw_time, art.amber);
+            if (!f.frozen) h.text(f.skill.gift(), at.x, at.y - 2, 13, quiet, .center);
+        }
+        for (w.sites) |site| {
+            if (site.open()) continue;
+            const at = project(site.pos, 1.9, camera);
+            if (!inside(at, sw, sh)) continue;
+            h.text("BURIED RELIC", at.x, at.y - 14, 16, art.amber, .center);
+            if (site.dug > 0) bar(at.x - 30, at.y + 4, 60, 8, site.dug / game.dig_time, art.amber);
         }
     }
 
@@ -258,6 +281,24 @@ pub const Hud = struct {
         h.text(line(&buf, "{d}", .{left}), x + 8, y + 2, 16, art.snow, .center);
     }
 
+    fn council(h: Hud, dilemma: game.content.Dilemma, sw: f32, sh: f32) void {
+        rl.drawRectangleV(.{ .x = 0, .y = 0 }, .{ .x = sw, .y = sh }, rl.fade(art.ink, 0.65));
+        const x = sw / 2;
+        const y = sh / 2;
+        card(x - 445, y - 137, 890, 274);
+        h.text("Village council", x, y - 116, 38, art.amber, .center);
+        h.text(dilemma.ask, x, y - 60, 22, art.snow, .center);
+        var buf: [64]u8 = undefined;
+        for (dilemma.options, 0..) |rule, i| {
+            const cx = x - 214 + 428 * @as(f32, @floatFromInt(i));
+            card(cx - 205, y - 20, 410, 111);
+            h.text(line(&buf, "[{d}] {s}", .{ i + 1, rule.name() }), cx, y - 10, 24, art.snow, .center);
+            h.text(rule.boon(), cx, y + 29, 16, art.teal, .center);
+            h.text(rule.price(), cx, y + 54, 16, danger, .center);
+        }
+        h.text("Press 1 or 2. Your choice lasts for this run.", x, y + 106, 17, quiet, .center);
+    }
+
     fn dialog(h: Hud, w: *const game.World, mode: Mode, sw: f32, sh: f32) void {
         rl.drawRectangleV(.{ .x = 0, .y = 0 }, .{ .x = sw, .y = sh }, rl.fade(art.ink, 0.55));
         const x = sw / 2;
@@ -270,6 +311,13 @@ pub const Hud = struct {
             var buf: [96]u8 = undefined;
             h.text(line(&buf, "Day {d}     Folk {d}/{d}     Kiln {d}/{d}", .{ w.day(), w.rescued(), w.folk.len, w.kiln().level, game.max_kiln_level }), x, y - 62, 24, art.snow, .center);
             h.text(if (won) "You outlasted the last blizzard with everyone alive." else if (w.defeat == .cold) "Keep logs coming to the kiln, and never stray far without it." else "Spirit ran out. Soup, beds and a warm kiln keep it up.", x, y - 10, 20, quiet, .center);
+        } else if (mode == .intro) {
+            const land = w.valley.profile();
+            var buf: [64]u8 = undefined;
+            h.text(line(&buf, "<   {s}   >", .{land.name}), x, y - 80, 33, art.teal, .center);
+            h.text(land.blurb, x, y - 35, 19, art.snow, .center);
+            h.text("Left / Right to choose a valley", x, y + 4, 17, quiet, .center);
+            h.text("Rescue every villager and survive the last blizzard.", x, y + 38, 18, art.snow, .center);
         } else for ([_][:0]const u8{
             "Cut logs into planks before building with them.",
             "Carry goods from store to station to building site.",
@@ -277,7 +325,7 @@ pub const Hud = struct {
             "Blizzards are coming. Survive the last one to win.",
         }, 0..) |tip, i| h.text(tip, x, y - 78 + @as(f32, @floatFromInt(i)) * 33, 21, art.snow, .center);
         if (!end) h.text("WASD move     Wheel zoom     P pause     M sound     F fullscreen", x, y + 72, 17, quiet, .center);
-        h.text(if (mode == .intro) "ENTER to start" else if (mode == .pause) "ENTER to resume" else if (won) "ENTER to keep going     R for a new map" else "ENTER to try again", x, y + 122, 27, art.teal, .center);
+        h.text(if (mode == .intro) "ENTER to start" else if (mode == .pause) "ENTER to resume" else if (won) "ENTER to keep going     R for a new map" else "ENTER to choose a new map", x, y + 122, 27, art.teal, .center);
     }
 
     fn width(h: Hud, str: [:0]const u8, size: f32) f32 {

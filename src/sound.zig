@@ -135,6 +135,12 @@ fn renderEffect(e: game.Event) []f32 {
         else => 0.4,
     });
     switch (e) {
+        .crack => {
+            noise(out, 0, 0.32, 30, 0.8, 2);
+            tone(out, 0.04, 185, 65, 0.28, 12, 0.6);
+        },
+        .relic => tone(out, 0, 950, 1220, 0.35, 9, 0.4),
+        .gather_round => tone(out, 0, 580, 580, 0.35, 8, 0.45),
         .chop => {
             noise(out, 0, 0.07, 45, 0.7, 0.9);
             tone(out, 0, 210, 120, 0.2, 24, 0.75);
