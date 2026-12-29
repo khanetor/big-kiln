@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const rl = @import("raylib");
 const game = @import("whiteout_survival");
 const scene = @import("scene.zig");
@@ -30,6 +31,7 @@ pub fn main() !void {
     while (!rl.windowShouldClose()) {
         const dt = @min(0.1, rl.getFrameTime());
         const time: f32 = @floatCast(rl.getTime());
+        if (rl.isKeyPressed(.f)) toggleFullscreen();
         const enter = rl.isKeyPressed(.enter) or rl.isKeyPressed(.space);
         const cancel = rl.isKeyPressed(.escape) or rl.isKeyPressed(.p);
         switch (mode) {
@@ -77,6 +79,16 @@ pub fn main() !void {
 }
 
 const toward_camera: game.Vec2 = .{ .x = @sin(scene.view_yaw), .y = @cos(scene.view_yaw) };
+
+extern "c" fn objc_msgSend() void;
+extern "c" fn sel_registerName(name: [*:0]const u8) *anyopaque;
+
+/// On macOS raylib's own toggle drops the display to a blurry non-Retina mode, so use the system's fullscreen.
+fn toggleFullscreen() void {
+    if (builtin.os.tag != .macos) return rl.toggleBorderlessWindowed();
+    const send: *const fn (*anyopaque, *anyopaque, ?*anyopaque) callconv(.c) void = @ptrCast(&objc_msgSend);
+    send(rl.getWindowHandle(), sel_registerName("toggleFullScreen:"), null);
+}
 
 fn newWorld() game.World {
     // Raylib overflows on the full i32 range.

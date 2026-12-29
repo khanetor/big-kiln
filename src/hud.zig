@@ -162,10 +162,10 @@ pub const Hud = struct {
     fn hint(h: Hud, w: *const game.World, sw: f32, sh: f32) void {
         const fainted = w.fainted > 0;
         const message = if (fainted) "You passed out in the cold and lost your load" else w.objective().text;
-        const wide = @max(330, h.width(message, 21) + 48);
+        const wide = @max(390, h.width(message, 21) + 48);
         card(sw / 2 - wide / 2, sh - 78, wide, 62);
         h.text(message, sw / 2, sh - 68, 21, if (fainted) danger else art.snow, .center);
-        h.text("Move WASD     Pause P     Sound M", sw / 2, sh - 41, 14, quiet, .center);
+        h.text("Move WASD     Pause P     Sound M     Fullscreen F", sw / 2, sh - 41, 14, quiet, .center);
     }
 
     /// Load and warmth right above the player, where you are already looking.
@@ -271,12 +271,12 @@ pub const Hud = struct {
             h.text(line(&buf, "Day {d}     Folk {d}/{d}     Kiln {d}/{d}", .{ w.day(), w.rescued(), w.folk.len, w.kiln().level, game.max_kiln_level }), x, y - 62, 24, art.snow, .center);
             h.text(if (won) "You outlasted the last blizzard with everyone alive." else if (w.defeat == .cold) "Keep logs coming to the kiln, and never stray far without it." else "Spirit ran out. Soup, beds and a warm kiln keep it up.", x, y - 10, 20, quiet, .center);
         } else for ([_][:0]const u8{
-            "Logs must be cut into planks before you can build with them.",
+            "Cut logs into planks before building with them.",
             "Carry goods from store to station to building site.",
             "Folk need heat, soup every night, and a bed.",
             "Blizzards are coming. Survive the last one to win.",
         }, 0..) |tip, i| h.text(tip, x, y - 78 + @as(f32, @floatFromInt(i)) * 33, 21, art.snow, .center);
-        if (!end) h.text("WASD move     Wheel zoom     P pause     M sound", x, y + 72, 17, quiet, .center);
+        if (!end) h.text("WASD move     Wheel zoom     P pause     M sound     F fullscreen", x, y + 72, 17, quiet, .center);
         h.text(if (mode == .intro) "ENTER to start" else if (mode == .pause) "ENTER to resume" else if (won) "ENTER to keep going     R for a new map" else "ENTER to try again", x, y + 122, 27, art.teal, .center);
     }
 
