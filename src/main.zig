@@ -3,6 +3,7 @@ const rl = @import("raylib");
 const game = @import("whiteout_survival");
 const scene = @import("scene.zig");
 const hud = @import("hud.zig");
+const sound = @import("sound.zig");
 
 pub fn main() !void {
     rl.setConfigFlags(.{ .window_highdpi = true, .window_resizable = true, .msaa_4x_hint = true, .vsync_hint = true });
@@ -15,6 +16,8 @@ pub fn main() !void {
 
     var art = try scene.Scene.init();
     defer art.deinit();
+    var sounds: sound.Sounds = .init();
+    defer sounds.deinit();
     var world = newWorld();
     var mode: hud.Mode = .intro;
     var tick: f32 = 0;
@@ -52,6 +55,7 @@ pub fn main() !void {
             camera_pos = camera_pos.add(world.player.pos.sub(camera_pos).mul(@min(1, dt * 5)));
             zoom = std.math.clamp(zoom - rl.getMouseWheelMove() * 2, 24, 46);
         }
+        sounds.update(&world);
         const focus = camera_pos.add(.{ .y = -2 });
         const camera: rl.Camera3D = .{
             .position = scene.v3(focus.add(.{ .y = 23 }), 29),
@@ -81,4 +85,8 @@ fn movement() game.Vec2 {
 
 fn axis(a: rl.KeyboardKey, b: rl.KeyboardKey) f32 {
     return if (rl.isKeyDown(a) or rl.isKeyDown(b)) 1 else 0;
+}
+
+test {
+    _ = sound;
 }
