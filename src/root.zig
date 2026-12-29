@@ -129,7 +129,7 @@ pub const wood_pile: Vec2 = .{ .x = 4, .y = 8 };
 pub const stone_pile: Vec2 = .{ .x = 12, .y = 8 };
 
 const pads_init = [_]Pad{
-    .{ .kind = .kiln, .pos = .{ .x = 0, .y = -5.2 }, .unlock = 1, .wood = 10, .stone = 0, .level = 1, .max_level = max_kiln_level },
+    .{ .kind = .kiln, .pos = .{ .x = 6.6, .y = 1.5 }, .unlock = 1, .wood = 10, .stone = 0, .level = 1, .max_level = max_kiln_level },
     .{ .kind = .hut, .pos = .{ .x = -8, .y = -3 }, .unlock = 1, .wood = 8, .stone = 0 },
     .{ .kind = .lodge, .pos = .{ .x = 9, .y = -3 }, .unlock = 2, .wood = 14, .stone = 0 },
     .{ .kind = .pack, .pos = .{ .x = -6, .y = 7 }, .unlock = 2, .wood = 8, .stone = 0, .max_level = 4 },
@@ -563,8 +563,10 @@ pub const World = struct {
         const wood = std.mem.count(Resource, p.load[0..p.count], &.{.wood});
         if (p.count > 0 and p.pos.dist(drop_pos) < pad_radius) return .{ .text = "Unload supplies at the depot", .pos = drop_pos };
         const low = w.fuel < w.maxFuel() * (if (w.isNight()) @as(f32, 0.35) else 0.45);
-        if (!w.isWarm(p.pos) and p.warmth < 35) return .{ .text = "You are freezing! Get back to the light", .pos = w.nearestHeat(p.pos) };
+        if (w.fuel > 0 and !w.isWarm(p.pos) and p.warmth < 35) return .{ .text = "You are freezing! Get back to the light", .pos = w.nearestHeat(p.pos) };
         if (low and wood > 0) return .{ .text = "The kiln is fading! Feed it wood", .pos = ringToward(p.pos) };
+        // Leaving at the same warmth that sends you back would bounce the hint at the edge of the light.
+        if (w.isWarm(p.pos) and p.warmth < 70) return .{ .text = "Warm up before you head out", .pos = p.pos };
         if (low and p.count >= w.capacity()) return .{ .text = "Your pack is full. Drop it at the depot", .pos = drop_pos };
         if (low) return w.fetch(.wood, "The kiln is fading! Chop wood");
 
@@ -642,7 +644,7 @@ pub const World = struct {
 
 pub const Circle = struct { pos: Vec2, radius: f32 };
 
-/// Where the finished building stands: behind its pad, away from the camera.
+/// Where the finished building stands.
 pub fn footprint(p: Pad) ?Circle {
     return switch (p.kind) {
         .kiln => null,
@@ -718,7 +720,8 @@ fn playByHints(w: *World, limit: f32) void {
 }
 
 test "following the on-screen hints wins the game" {
-    for (0..8) |seed| {
+    // The last three once trapped the hints at the edge of the light until the kiln died.
+    for ([_]u64{ 0, 1, 2, 3, 193, 231, 361 }) |seed| {
         var w: World = .init(seed);
         playByHints(&w, 60 * 40);
         errdefer std.debug.print("seed {d}: {t} at {d:.0}s, kiln {d}, rescued {d}, hint '{s}'\n", .{ seed, w.phase, w.time, w.kiln().level, w.rescued(), w.objective().text });
