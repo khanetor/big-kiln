@@ -1,14 +1,84 @@
+const std = @import("std");
 const rl = @import("raylib");
+const game = @import("whiteout_survival");
+const scene = @import("scene.zig");
+const hud = @import("hud.zig");
 
 pub fn main() !void {
-    rl.setConfigFlags(.{ .window_highdpi = true, .msaa_4x_hint = true, .vsync_hint = true });
-    rl.initWindow(1280, 800, "raylib");
+    rl.setConfigFlags(.{ .window_highdpi = true, .window_resizable = true, .msaa_4x_hint = true, .vsync_hint = true });
+    rl.initWindow(1280, 800, game.title);
     defer rl.closeWindow();
+    if (!rl.isWindowReady()) return error.WindowNotReady;
+    rl.setWindowMinSize(800, 560);
+    rl.setTargetFPS(60);
+    rl.setExitKey(.null);
+
+    var art = try scene.Scene.init();
+    defer art.deinit();
+    var world = newWorld();
+    var mode: hud.Mode = .intro;
+    var tick: f32 = 0;
+    var camera_pos = world.player.pos;
+    var zoom: f32 = 33;
+    const step: f32 = 1.0 / 60.0;
 
     while (!rl.windowShouldClose()) {
+        const dt = @min(0.1, rl.getFrameTime());
+        const time: f32 = @floatCast(rl.getTime());
+        const enter = rl.isKeyPressed(.enter) or rl.isKeyPressed(.space);
+        const cancel = rl.isKeyPressed(.escape) or rl.isKeyPressed(.p);
+        switch (mode) {
+            .intro => if (enter) {
+                mode = .play;
+            },
+            .play => if (cancel or rl.isKeyPressed(.f1) or !rl.isWindowFocused()) {
+                mode = .pause;
+            },
+            .pause => if (enter or cancel or rl.isKeyPressed(.f1)) {
+                mode = .play;
+            },
+            .end => if (rl.isKeyPressed(.r) or enter) {
+                world = newWorld();
+                tick = 0;
+                camera_pos = world.player.pos;
+                mode = .play;
+            },
+        }
+        if (mode == .play) {
+            const move = movement();
+            tick += dt;
+            while (tick >= step) : (tick -= step) world.update(move, step);
+            if (world.phase != .playing) mode = .end;
+            camera_pos = camera_pos.add(world.player.pos.sub(camera_pos).mul(@min(1, dt * 5)));
+            zoom = std.math.clamp(zoom - rl.getMouseWheelMove() * 2, 24, 46);
+        }
+        const focus = camera_pos.add(.{ .y = -2 });
+        const camera: rl.Camera3D = .{
+            .position = scene.v3(focus.add(.{ .y = 23 }), 29),
+            .target = scene.v3(focus, 0),
+            .up = .{ .x = 0, .y = 1, .z = 0 },
+            .fovy = zoom,
+            .projection = .orthographic,
+        };
         rl.beginDrawing();
         defer rl.endDrawing();
-        rl.clearBackground(.black);
-        rl.drawText("raylib is wired up", 40, 40, 20, .white);
+        rl.clearBackground(scene.ink);
+        art.draw(&world, camera, time);
+        hud.draw(&world, camera, mode, time);
     }
+}
+
+fn newWorld() game.World {
+    // Raylib overflows on the full i32 range.
+    return .init(@intCast(rl.getRandomValue(0, 1_000_000)));
+}
+
+fn movement() game.Vec2 {
+    const x = axis(.d, .right) - axis(.a, .left);
+    const y = axis(.s, .down) - axis(.w, .up);
+    return .{ .x = x, .y = y };
+}
+
+fn axis(a: rl.KeyboardKey, b: rl.KeyboardKey) f32 {
+    return if (rl.isKeyDown(a) or rl.isKeyDown(b)) 1 else 0;
 }
