@@ -21,6 +21,11 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
+    if (target.result.os.tag == .windows) {
+        exe.subsystem = .windows;
+        exe.root_module.addWin32ResourceFile(.{ .file = b.path("packaging/windows.rc") });
+    }
+
     const raylib_dep = b.dependency("raylib_zig", .{
         .target = target,
         .optimize = optimize,

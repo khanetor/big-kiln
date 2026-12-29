@@ -12,12 +12,11 @@ Get the latest version from [Releases](https://github.com/khanetor/whiteout-surv
 |--------|------|-------|
 | Windows | [whiteout-survival-windows-x86_64.zip](https://github.com/khanetor/whiteout-survival/releases/latest/download/whiteout-survival-windows-x86_64.zip) | 64-bit Intel or AMD |
 | macOS | [whiteout-survival-macos-universal.zip](https://github.com/khanetor/whiteout-survival/releases/latest/download/whiteout-survival-macos-universal.zip) | macOS 13 or later, Apple silicon or Intel |
-| Linux | [whiteout-survival-linux-x86_64.tar.gz](https://github.com/khanetor/whiteout-survival/releases/latest/download/whiteout-survival-linux-x86_64.tar.gz) | 64-bit Intel or AMD, glibc 2.36 or later (Debian 12, Ubuntu 24.04) |
+| Linux | [whiteout-survival-linux-x86_64.AppImage](https://github.com/khanetor/whiteout-survival/releases/latest/download/whiteout-survival-linux-x86_64.AppImage) | 64-bit Intel or AMD, glibc 2.36 or later (Debian 12, Ubuntu 24.04), and FUSE |
 
-Unpack it and run `whiteout-survival`. The downloads are not signed with a trusted publisher certificate, so your system may warn you the first time:
-
-- **Windows:** choose **More info**, then **Run anyway**.
-- **macOS:** in Terminal, go to the unpacked folder and run `xattr -d com.apple.quarantine whiteout-survival`, then `./whiteout-survival`.
+- **Windows:** Right-click the ZIP and select **Extract All**, then double-click `Whiteout Survival.exe`. If SmartScreen warns about the unsigned app, select **More info → Run anyway**.
+- **macOS:** Unzip the download and drag **Whiteout Survival** to **Applications**. Double-click it. If macOS blocks the unnotarized app, go to **System Settings → Privacy & Security**, scroll down to **Open Anyway**, and confirm.
+- **Linux:** Right-click the AppImage, open **Properties → Permissions**, and enable **Allow executing file as program** (wording varies by desktop). Then double-click it. If your system lacks FUSE, install it through your distro’s package manager first.
 
 ## Build and run
 

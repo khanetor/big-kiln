@@ -15,7 +15,7 @@ jobs:
       matrix:
         include:
           # The Linux build only runs on systems about as new as its runner, so stay on an older one.
-          - { os: ubuntu-24.04, file: whiteout-survival-linux-x86_64.tar.gz }
+          - { os: ubuntu-24.04, file: whiteout-survival-linux-x86_64.AppImage }
           - { os: windows-latest, file: whiteout-survival-windows-x86_64.zip }
           - { os: macos-latest, file: whiteout-survival-macos-universal.zip }
     runs-on: ${{ matrix.os }}
@@ -32,7 +32,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgl-dev libx11-dev libxcursor-dev libxi-dev libxinerama-dev libxrandr-dev
+          sudo apt-get install -y libgl-dev libx11-dev libxcursor-dev libxi-dev libxinerama-dev libxrandr-dev squashfs-tools desktop-file-utils
 
       - run: zig build test
 
@@ -50,22 +50,54 @@ jobs:
         run: |
           zig build -Doptimize=fast -Dtarget=aarch64-macos.13.0 -p arm
           zig build -Doptimize=fast -Dtarget=x86_64-macos.13.0 -p intel
-          mkdir -p zig-out/bin
-          lipo -create arm/bin/whiteout-survival intel/bin/whiteout-survival -output zig-out/bin/whiteout-survival
-          # Apple silicon refuses to run unsigned code; this local signature is enough.
-          codesign --force --sign - zig-out/bin/whiteout-survival
 
-      - name: Package
+      - name: Package macOS app
+        if: runner.os == 'macOS'
         run: |
-          mkdir whiteout-survival
-          rm -f zig-out/bin/*.pdb
-          cp zig-out/bin/* README.md LICENSE whiteout-survival/
-          cp src/assets/OFL.txt whiteout-survival/TitanOne-OFL.txt
-          case "$RUNNER_OS" in
-            Linux) tar -czf "${{ matrix.file }}" whiteout-survival ;;
-            Windows) 7z a "${{ matrix.file }}" whiteout-survival ;;
-            macOS) zip -r "${{ matrix.file }}" whiteout-survival ;;
-          esac
+          app='Whiteout Survival.app'
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" icon.iconset
+          lipo -create arm/bin/whiteout-survival intel/bin/whiteout-survival -output "$app/Contents/MacOS/whiteout-survival"
+          cp packaging/Info.plist "$app/Contents/"
+          for size in 16 32 128 256 512; do
+            sips -s format png -z "$size" "$size" packaging/icon.svg --out "icon.iconset/icon_${size}x${size}.png"
+            sips -s format png -z "$((size*2))" "$((size*2))" packaging/icon.svg --out "icon.iconset/icon_${size}x${size}@2x.png"
+          done
+          iconutil -c icns icon.iconset -o "$app/Contents/Resources/icon.icns"
+          cp README.md LICENSE "$app/Contents/Resources/"
+          cp src/assets/OFL.txt "$app/Contents/Resources/TitanOne-OFL.txt"
+          # Ad hoc signing lets Apple silicon run it but does not replace notarization.
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          ditto -c -k --keepParent "$app" "${{ matrix.file }}"
+
+      - name: Package Windows app
+        if: runner.os == 'Windows'
+        run: |
+          mkdir 'Whiteout Survival'
+          cp zig-out/bin/whiteout-survival.exe 'Whiteout Survival/Whiteout Survival.exe'
+          cp README.md LICENSE 'Whiteout Survival/'
+          cp src/assets/OFL.txt 'Whiteout Survival/TitanOne-OFL.txt'
+          7z a "${{ matrix.file }}" 'Whiteout Survival'
+
+      - name: Package Linux AppImage
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -fsSL -o runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          sha256sum -c <<'EOF'
+          ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime
+          EOF
+          chmod +x appimagetool
+          mkdir -p AppDir/usr/bin
+          cp zig-out/bin/whiteout-survival AppDir/usr/bin/
+          ln -s usr/bin/whiteout-survival AppDir/AppRun
+          cp packaging/whiteout-survival.desktop AppDir/
+          cp packaging/icon.svg AppDir/whiteout-survival.svg
+          cp README.md LICENSE AppDir/
+          cp src/assets/OFL.txt AppDir/TitanOne-OFL.txt
+          desktop-file-validate AppDir/whiteout-survival.desktop
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run --runtime-file runtime AppDir "${{ matrix.file }}"
 
       - uses: actions/upload-artifact@v7
         with:
