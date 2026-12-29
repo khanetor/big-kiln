@@ -168,6 +168,18 @@ fn goods(log: u16, plank: u16, block: u16) Goods {
     return g;
 }
 
+/// One ropeway cable loop. It eases to a stop when there is nothing to carry.
+pub const Line = struct {
+    speed: f32 = 0,
+    /// Distance the cable has travelled, which places the baskets and turns the wheels.
+    reel: f32 = 0,
+
+    fn run(l: *Line, busy: bool, dt: f32) void {
+        l.speed += (@as(f32, if (busy) 2.2 else 0) - l.speed) * @min(1, dt);
+        l.reel += l.speed * dt;
+    }
+};
+
 /// Turns one item into another. Level one needs someone at the bench; from level two an engine runs it.
 pub const Station = struct {
     kind: PadKind,
@@ -184,6 +196,8 @@ pub const Station = struct {
     /// Strongest pair of hands at the bench this tick.
     hands: f32 = 0,
     running: bool = false,
+    line_in: Line = .{},
+    line_out: Line = .{},
 
     pub fn inPos(s: Station) Vec2 {
         return s.pos.add(.{ .x = -3, .y = 2.2 });
@@ -261,7 +275,7 @@ pub const drop_pos: Vec2 = .{ .x = 13, .y = 14 };
 
 const pads_init = [_]Pad{
     .{ .kind = .kiln, .pos = .{ .x = 0, .y = 6.7 }, .unlock = 1, .level = 1, .max_level = max_kiln_level },
-    .{ .kind = .warehouse, .pos = .{ .x = 17.5, .y = 11 }, .unlock = 1, .max_level = 3 },
+    .{ .kind = .warehouse, .pos = .{ .x = 18.5, .y = 11 }, .unlock = 1, .max_level = 3 },
     .{ .kind = .sawmill, .pos = .{ .x = 10.5, .y = 5 }, .unlock = 1, .max_level = 3 },
     .{ .kind = .hut, .pos = .{ .x = -8, .y = -2 }, .unlock = 1 },
     .{ .kind = .pack, .pos = .{ .x = -6, .y = 8 }, .unlock = 2, .max_level = 4 },
@@ -631,18 +645,23 @@ pub const World = struct {
     /// Ropeways carry raw goods to a station and finished goods back, but never to a building site.
     fn runRopes(w: *World, dt: f32) void {
         w.rope_clock += dt;
-        if (w.rope_clock < 1.1) return;
-        w.rope_clock = 0;
+        const due = w.rope_clock >= 1.1;
+        if (due) w.rope_clock = 0;
         for (&w.stations) |*s| {
             if (w.levelOf(s.rope) == 0) continue;
-            const raw = w.stock.getPtr(s.takes);
-            if (s.in < tray_cap and raw.* > reserve(s.takes)) {
-                raw.* -= 1;
+            const bring = s.in < tray_cap and w.stock.get(s.takes) > reserve(s.takes);
+            const clear = s.makes != .soup and s.out > 0 and w.stock.get(s.makes) < w.storage();
+            s.line_in.run(bring, dt);
+            s.line_out.run(clear, dt);
+            if (!due) continue;
+            if (bring) {
+                w.stock.getPtr(s.takes).* -= 1;
                 s.in += 1;
             }
-            if (s.makes == .soup or s.out == 0 or w.stock.get(s.makes) >= w.storage()) continue;
-            s.out -= 1;
-            w.stock.getPtr(s.makes).* += 1;
+            if (clear) {
+                s.out -= 1;
+                w.stock.getPtr(s.makes).* += 1;
+            }
         }
     }
 
@@ -1103,13 +1122,13 @@ pub fn footprint(p: Pad) ?Circle {
     };
 }
 
-/// Each item's spot in the warehouse yard.
+/// Each item's spot in the warehouse yard, ordered so the ropeways run side by side.
 pub fn pilePos(i: Item) Vec2 {
     return switch (i) {
-        .log => .{ .x = 5, .y = 10 },
-        .rock => .{ .x = 9, .y = 10 },
-        .root => .{ .x = 13, .y = 10 },
-        .plank => .{ .x = 5, .y = 14 },
+        .root => .{ .x = 5, .y = 10 },
+        .log => .{ .x = 9, .y = 10 },
+        .plank => .{ .x = 13, .y = 10 },
+        .rock => .{ .x = 5, .y = 14 },
         .block => .{ .x = 9, .y = 14 },
         .soup => stations_init[kettle].outPos(),
     };
@@ -1270,6 +1289,19 @@ test "walking past the drop-off keeps the pack, stopping empties it" {
     w.player.pos = drop_pos;
     for (0..30) |_| w.update(.{}, 1.0 / 30.0);
     try std.testing.expectEqual(5, w.stock.get(.block));
+}
+
+test "a ropeway turns while it has goods and rests when it has none" {
+    var w: World = .init(1);
+    findPad(&w, .rope_saw).level = 1;
+    w.stock.set(.log, fuel_reserve + 5);
+    for (0..60) |_| w.update(.{}, 1.0 / 30.0);
+    const line = &w.stations[saw].line_in;
+    try std.testing.expect(line.speed > 1);
+    for (0..30 * 20) |_| w.update(.{}, 1.0 / 30.0);
+    try std.testing.expectEqual(5, w.stations[saw].in);
+    try std.testing.expectEqual(fuel_reserve, w.stock.get(.log));
+    try std.testing.expect(line.speed < 0.01);
 }
 
 test "missed suppers cost spirit and then health" {

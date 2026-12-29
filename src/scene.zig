@@ -152,14 +152,20 @@ pub const Scene = struct {
             if (s.visible(n.pos)) s.node(n, w.isWarm(n.pos));
         }
         for (w.pads) |p| {
-            if (w.padVisible(p) and s.visible(p.pos)) s.pad(p, w.isWarm(p.pos), w.missing(p) != null);
+            if (w.padVisible(p) and s.visible(p.pos)) {
+                const reel = for (w.stations) |st| {
+                    if (st.rope == p.kind) break st.line_in.reel;
+                } else 0;
+                s.pad(p, w.isWarm(p.pos), w.missing(p) != null, reel);
+            }
         }
         s.depot(w);
         for (w.stations) |st| {
             if (w.levelOf(st.kind) > 0 and s.visible(st.pos)) s.station(st, w.levelOf(st.kind));
             if (w.levelOf(st.rope) == 0) continue;
-            s.ropeway(game.pilePos(st.takes), st.inPos(), st.takes);
-            if (st.makes != .soup) s.ropeway(st.outPos(), game.pilePos(st.makes), st.makes);
+            // Towers stand in the gaps beside the piles and on the outer side of each tray.
+            s.ropeway(game.pilePos(st.takes).add(.{ .x = -2 }), st.inPos().add(.{ .x = -1.9 }), st.takes, st.line_in.reel);
+            if (st.makes != .soup) s.ropeway(st.outPos().add(.{ .x = 1.9 }), game.pilePos(st.makes).add(.{ .x = 2 }), st.makes, st.line_out.reel);
         }
         for (w.folk) |f| {
             if (s.visible(f.pos)) s.folk(f);
@@ -321,7 +327,7 @@ pub const Scene = struct {
         }
     }
 
-    fn pad(s: *Scene, p: game.Pad, warm: bool, locked: bool) void {
+    fn pad(s: *Scene, p: game.Pad, warm: bool, locked: bool, reel: f32) void {
         if (!p.done()) s.tile(p.pos, if (locked) dark_stone else if (p.kind == .kiln) amber else teal);
         const g = (game.footprint(p) orelse return);
         if (!p.built()) return;
@@ -341,11 +347,15 @@ pub const Scene = struct {
             .mason => s.mason(root, p.level),
             .warehouse => s.warehouse(root, p.level),
             .rope_saw, .rope_mason, .rope_food => {
-                s.part(root, .box, .{ 0, 0.2, 0 }, .{ 1.6, 0.4, 1.6 }, stone);
-                s.part(root, .box, .{ 0, 1.3, 0 }, .{ 0.4, 2.2, 0.4 }, wood);
-                const wheel = M.rotateX(s.time * 2).multiply(M.translate(0.42, 2.2, 0)).multiply(root);
-                s.full(wheel, .tube, .{ 0, 0, 0 }, .{ 0, 0, std.math.pi / 2.0 }, .{ 1.5, 0.25, 1.5 }, copper, .outlined);
-                for ([_]f32{ 0, std.math.pi / 2.0 }) |a| s.full(wheel, .box, .{ 0.16, 0, 0 }, .{ a, 0, 0 }, .{ 0.1, 1.3, 0.16 }, pale_wood, .bare);
+                // The winch: a drum of rope between two timber cheeks, with a flywheel outside.
+                s.part(root, .box, .{ 0, 0.18, 0 }, .{ 2.3, 0.36, 1.8 }, stone);
+                for ([_]f32{ -0.7, 0.7 }) |x| for ([_]f32{ -0.3, 0.3 }) |k| {
+                    s.full(root, .box, .{ x, 1.05, k * 1.1 }, .{ -k * 1.2, 0, 0 }, .{ 0.2, 1.75, 0.22 }, wood, .outlined);
+                };
+                const drum = M.rotateX(reel).multiply(M.translate(0, 1.6, 0)).multiply(root);
+                s.full(drum, .tube, .{ 0, 0, 0 }, .{ 0, 0, std.math.pi / 2.0 }, .{ 0.85, 1.1, 0.85 }, pale_wood, .outlined);
+                for ([_]f32{ -0.3, 0, 0.3 }) |x| s.full(drum, .tube, .{ x, 0, 0 }, .{ 0, 0, std.math.pi / 2.0 }, .{ 0.95, 0.08, 0.95 }, dark_wood, .bare);
+                s.wheel(drum, .{ 1.02, 0, 0 }, 1.5);
             },
             .kettle => {
                 for (0..7) |i| {
@@ -580,26 +590,80 @@ pub const Scene = struct {
         s.full(bench, .tube, .{ 0, 0.04, 0.15 }, .{ 0, 0, 0 }, .{ wide, 0.02, wide }, rl.fade(amber, 0.7), .flat);
     }
 
-    /// A cable between two posts with goods swinging along it.
-    fn ropeway(s: *Scene, from: V, to: V, i: game.Item) void {
+    /// Spoked wheel turning around its parent's x axis.
+    fn wheel(s: *Scene, root: M, at: [3]f32, size: f32) void {
+        const flat = std.math.pi / 2.0;
+        s.full(root, .tube, at, .{ 0, 0, flat }, .{ size, 0.16, size }, copper, .outlined);
+        s.full(root, .tube, at, .{ 0, 0, flat }, .{ size * 0.72, 0.18, size * 0.72 }, dark_wood, .bare);
+        for (0..3) |i| s.full(root, .box, at, .{ @as(f32, @floatFromInt(i)) * std.math.pi / 3.0, 0, 0 }, .{ 0.2, size * 0.9, size * 0.12 }, copper, .bare);
+        s.full(root, .tube, at, .{ 0, 0, flat }, .{ size * 0.26, 0.3, size * 0.26 }, gold, .bare);
+    }
+
+    /// A loop of cable between two towers: full baskets ride out, empty ones come back.
+    fn ropeway(s: *Scene, from: V, to: V, i: game.Item, reel: f32) void {
         const span = to.sub(from);
         const len = span.len();
-        const yaw = std.math.atan2(span.x, span.y);
-        const high = 3.6;
-        for ([_]V{ from, to }) |end| {
-            const post = place(end.add(.{ .x = 1.55, .y = -1.2 }), 0);
-            s.part(post, .tube, .{ 0, high / 2.0, 0 }, .{ 0.24, high, 0.24 }, dark_wood);
+        const root = place(from, std.math.atan2(span.x, span.y));
+        // Longer lines hang from taller towers, which keeps crossing cables apart.
+        const high = 3.3 + len * 0.1;
+        for ([_]f32{ 0, len }) |z| s.tower(root, z, high, i, reel);
+
+        const lane = 0.5;
+        const pieces = 14;
+        for (0..pieces) |n| {
+            const z0 = len * @as(f32, @floatFromInt(n)) / pieces;
+            const z1 = z0 + len / pieces;
+            const y0 = cableHeight(z0 / len, len, high);
+            const y1 = cableHeight(z1 / len, len, high);
+            const piece = @sqrt((z1 - z0) * (z1 - z0) + (y1 - y0) * (y1 - y0)) + 0.03;
+            for ([_]f32{ -lane, lane }) |x| {
+                s.full(root, .tube, .{ x, (y0 + y1) / 2, (z0 + z1) / 2 }, .{ std.math.atan2(z1 - z0, y1 - y0), 0, 0 }, .{ 0.075, piece, 0.075 }, ink, .bare);
+            }
         }
-        const root = place(from.add(span.mul(0.5)).add(.{ .x = 1.55, .y = -1.2 }), yaw);
-        s.full(root, .tube, .{ 0, high, 0 }, .{ std.math.pi / 2.0, 0, 0 }, .{ 0.05, len, 0.05 }, ink, .bare);
-        const count: usize = @intFromFloat(@max(2, len / 5));
+
+        const count: usize = @intFromFloat(@max(1, @round(len / 8)));
         for (0..count) |n| {
-            const t = @mod(s.time * 0.09 + @as(f32, @floatFromInt(n)) / @as(f32, @floatFromInt(count)), 1);
-            const z = (t - 0.5) * len;
-            s.part(root, .tube, .{ 0, high - 0.3, z }, .{ 0.06, 0.6, 0.06 }, dark_wood);
-            s.part(root, .box, .{ 0, high - 0.75, z }, .{ 0.8, 0.32, 0.7 }, copper);
-            s.item(root, i, .{ 0, high - 0.5, z }, 0.75);
+            const slot = @as(f32, @floatFromInt(n)) / @as(f32, @floatFromInt(count));
+            const t = @mod(reel / len + slot, 1);
+            // Baskets fill as they leave and tip out as they arrive.
+            const fill = std.math.clamp(@min(t, 1 - t) * len / 0.9 - 0.4, 0, 1);
+            s.basket(root, .{ lane, cableHeight(t, len, high), t * len }, i, fill, t * 40);
+            const back = @mod(1 - t + 0.5 / @as(f32, @floatFromInt(count)), 1);
+            s.basket(root, .{ -lane, cableHeight(back, len, high), back * len }, i, 0, back * 40);
+            for ([_]f32{ t, back }) |at| s.shadow(from.add(span.mul(at)), 0.36);
         }
+    }
+
+    fn tower(s: *Scene, root: M, z: f32, high: f32, i: game.Item, reel: f32) void {
+        const lean = 0.42 / high;
+        for ([_]f32{ -1, 1 }) |k| {
+            s.part(root, .box, .{ k * 0.56, 0.12, z }, .{ 0.5, 0.26, 0.5 }, stone);
+            s.full(root, .box, .{ k * 0.36, high / 2, z }, .{ 0, 0, k * lean }, .{ 0.2, high, 0.22 }, wood, .outlined);
+        }
+        for ([_]f32{ 0.3, 0.62 }) |h| s.part(root, .box, .{ 0, high * h, z }, .{ 1.05 - 0.5 * h, 0.14, 0.16 }, dark_wood);
+        s.part(root, .box, .{ 0, high + 0.12, z }, .{ 1.7, 0.2, 0.3 }, wood);
+        for ([_]f32{ -1, 1 }) |k| {
+            const spin = M.rotateX(k * reel / 0.32).multiply(M.translate(k * 0.5, high - 0.24, z)).multiply(root);
+            s.wheel(spin, .{ 0, 0, 0 }, 0.64);
+        }
+        // A pennant in the colour of the goods tells the lines apart.
+        s.part(root, .tube, .{ 0, high + 0.65, z }, .{ 0.09, 1, 0.09 }, dark_wood);
+        const wave = @sin(s.time * 4 + high) * 0.25;
+        s.full(root, .cone, .{ 0.05, high + 0.95, z }, .{ 0, wave, -std.math.pi / 2.0 }, .{ 0.42, 0.85, 0.12 }, itemColor(i), .outlined);
+    }
+
+    fn basket(s: *Scene, root: M, at: [3]f32, i: game.Item, fill: f32, phase: f32) void {
+        const hang = M.rotateX(@sin(phase) * 0.09).multiply(M.rotateZ(@sin(s.time * 1.7 + phase) * 0.06)).multiply(M.translate(at[0], at[1], at[2])).multiply(root);
+        s.part(hang, .box, .{ 0, 0.02, 0 }, .{ 0.16, 0.18, 0.34 }, dark_stone);
+        s.part(hang, .tube, .{ 0, -0.3, 0 }, .{ 0.07, 0.5, 0.07 }, dark_stone);
+        for ([_]f32{ -1, 1 }) |k| s.full(hang, .tube, .{ 0, -0.7, k * 0.19 }, .{ -k * 0.75, 0, 0 }, .{ 0.06, 0.56, 0.06 }, dark_stone, .bare);
+        s.part(hang, .tube, .{ 0, -1.08, 0 }, .{ 0.74, 0.4, 0.74 }, wood);
+        s.bare(hang, .tube, .{ 0, -1.12, 0 }, .{ 0.78, 0.07, 0.78 }, dark_wood);
+        s.part(hang, .tube, .{ 0, -0.88, 0 }, .{ 0.84, 0.1, 0.84 }, itemColor(i));
+        s.bare(hang, .tube, .{ 0, -0.83, 0 }, .{ 0.66, 0.02, 0.66 }, ink);
+        if (fill < 0.1) return;
+        s.item(hang, i, .{ -0.1, -0.76, 0.08 }, 0.72 * fill);
+        s.item(hang, i, .{ 0.1, -0.62, -0.08 }, 0.66 * fill);
     }
 
     fn log(s: *Scene, root: M, at: [3]f32, yaw: f32, len: f32, thick: f32) void {
@@ -719,6 +783,11 @@ pub const Scene = struct {
         }
     }
 };
+
+/// Cables sag most in the middle; `t` runs from 0 to 1 along the line.
+fn cableHeight(t: f32, len: f32, high: f32) f32 {
+    return high - len * 0.14 * t * (1 - t);
+}
 
 fn place(p: V, yaw: f32) M {
     return M.rotateY(yaw).multiply(M.translate(p.x, 0, p.y));
