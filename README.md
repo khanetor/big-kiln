@@ -2,6 +2,13 @@
 
 A small 3D survival game about keeping a village alive in the snow. Feed the kiln, thaw out frozen villagers, build them a home, and outlast the last blizzard.
 
+![A finished village around the kiln, with ropeways running to the sawmill](docs/screenshots/village.webp)
+
+| | |
+|---|---|
+| ![The player walking through the snow towards a frozen villager](docs/screenshots/rescue.webp) | ![The kiln lighting up the village at night](docs/screenshots/night.webp) |
+| ![The last blizzard blowing over the village](docs/screenshots/blizzard.webp) | ![The village council asking how to fill the kettle](docs/screenshots/council.webp) |
+
 Written in [Zig](https://ziglang.org) with [raylib](https://www.raylib.com), through [raylib-zig](https://github.com/raylib-zig/raylib-zig). All sounds and music are synthesised at startup, so there are no audio files.
 
 ## Download
@@ -15,7 +22,10 @@ Get the latest version from [Releases](https://github.com/khanetor/big-kiln/rele
 | Linux | [big-kiln-linux-x86_64.AppImage](https://github.com/khanetor/big-kiln/releases/latest/download/big-kiln-linux-x86_64.AppImage) | 64-bit Intel or AMD, glibc 2.36 or later (Debian 12, Ubuntu 24.04), and FUSE |
 
 - **Windows:** Right-click the ZIP and select **Extract All**, then double-click `Big Kiln.exe`. If SmartScreen warns about the unsigned app, select **More info → Run anyway**.
-- **macOS:** Unzip the download and drag **Big Kiln** to **Applications**. Double-click it. If macOS blocks the unnotarized app, go to **System Settings → Privacy & Security**, scroll down to **Open Anyway**, and confirm.
+- **macOS:** Unzip the download, drag **Big Kiln** to **Applications** and double-click it. If macOS blocks the app, approve it once:
+  1. Dismiss the warning without moving the app to Trash.
+  2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
+  3. Next to the message about Big Kiln, click **Open Anyway** and confirm. The button goes away after about an hour; double-click the game again to bring it back.
 - **Linux:** Right-click the AppImage, open **Properties → Permissions**, and enable **Allow executing file as program** (wording varies by desktop). Then double-click it. If your system lacks FUSE, install it through your distro’s package manager first.
 
 ## Build and run
@@ -60,10 +70,10 @@ There is no action button. Stand next to something to chop, mine, dig, craft, bu
 ## How to play
 
 - **Keep the kiln burning.** It burns logs, and its light is what keeps you warm. Stray too far for too long and you pass out and lose your load.
-- **Turn raw goods into useful ones.** The sawmill cuts logs into planks, the mason cuts rock into blocks, and the kettle cooks roots into soup.
+- **Turn raw goods into useful ones.** Build the warehouse before gathering rock or roots. The sawmill cuts logs into planks, the mason cuts rock into blocks, and the kettle cooks roots into soup.
 - **Rescue all 12 villagers.** Each has a skill, and they gather, haul, craft and mend for you. They need warmth, a bed, and soup every nightfall.
 - **Upgrade.** Better stations run themselves, ropeways haul goods, and lanterns and warmer cloaks let you go further out.
-- **Prepare for blizzards.** They drain the kiln and break buildings, which stay out of action until someone mends them.
+- **Prepare for blizzards.** They drain the kiln and break buildings. Damaged buildings stop working until mended, except the kiln, which stays lit as long as it has fuel but burns logs faster.
 - **Settle council questions.** Each choice helps with one thing, costs another, and lasts for the whole run.
 - **Look for relics.** Six are buried far from camp, each with a permanent bonus.
 

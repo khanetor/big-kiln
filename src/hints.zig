@@ -39,11 +39,12 @@ pub fn next(w: *const World) Hint {
 fn plan(w: *const World) Hint {
     const p = &w.player;
     const pot = w.stations[game.kettle];
-    if (w.working(.kettle) > 0 and w.foodShort()) {
-        if (pot.in > 0 and w.working(.kettle) == 1 and (p.held(.root) == 0 or !near(w, pot.inPos()))) {
-            if (!attended(w, game.kettle)) return .{ .text = "Cook soup before nightfall", .pos = pot.benchPos() };
-        } else return bring(w, .root, 5, pot.inPos(), "Bring the roots to the kettle");
-    }
+    const kettle_level = w.working(.kettle);
+    const short = w.foodShort();
+    const manual_batch = kettle_level == 1 and pot.canWork(w.batchSize(pot)) and (p.held(.root) == 0 or !near(w, pot.inPos()));
+    if (manual_batch and (short or pot.out < w.appetite()) and !attended(w, game.kettle))
+        return .{ .text = "Cook soup before nightfall", .pos = pot.benchPos() };
+    if (kettle_level > 0 and short and !manual_batch) return bring(w, .root, 5, pot.inPos(), "Bring the roots to the kettle");
     const clear = !w.isNight() and w.stormIn() > 14;
     const room_for_folk = w.rescued() < @max(3, w.beds());
     if (clear and room_for_folk) if (nearestFrozen(w, true)) |pos| {
@@ -96,7 +97,7 @@ fn obtain(w: *const World, item: Item, amount: usize) Hint {
     for (w.stations, 0..) |s, i| {
         if (s.makes != item) continue;
         const manual = w.working(s.kind) == 1;
-        if (s.canWork() and manual and !attended(w, i) and (s.in >= amount or s.in >= 6 or s.benchPos().dist(p.pos) < 1.4 or p.held(s.takes) == 0 and s.in >= 3)) {
+        if (s.canWork(w.batchSize(s)) and manual and !attended(w, i) and (s.in >= amount or s.in >= 6 or s.benchPos().dist(p.pos) < 1.4 or p.held(s.takes) == 0 and s.in >= 3)) {
             return .{ .text = benchText(item), .pos = s.benchPos() };
         }
         if (s.in >= game.tray_cap - 1) return .{ .text = "Wait for the next batch", .pos = s.outPos() };

@@ -155,12 +155,15 @@ pub const Scene = struct {
             if (s.visible(n.pos)) s.node(n, w.isWarm(n.pos));
         }
         for (w.pads) |p| {
-            if (w.padVisible(p) and s.visible(p.pos)) {
-                const reel = for (w.stations) |st| {
-                    if (st.rope == p.kind) break st.line_in.reel;
-                } else 0;
-                s.pad(p, w.isWarm(p.pos), w.missing(p) != null, reel);
-            }
+            if (!w.padVisible(p)) continue;
+            if (!p.done() and p.broken <= 0 and s.visible(p.pos))
+                s.tile(p.pos, if (w.missing(p) != null) dark_stone else if (p.kind == .kiln) amber else teal);
+            const spot = game.footprint(p) orelse continue;
+            if (!p.built() or !s.visible(spot.pos)) continue;
+            const reel = for (w.stations) |st| {
+                if (st.rope == p.kind) break st.line_in.reel;
+            } else 0;
+            s.building(p, spot, w.isWarm(spot.pos), reel);
         }
         s.depot(w);
         for (w.stations) |st| {
@@ -339,10 +342,7 @@ pub const Scene = struct {
         }
     }
 
-    fn pad(s: *Scene, p: game.Pad, warm: bool, locked: bool, reel: f32) void {
-        if (!p.done()) s.tile(p.pos, if (locked) dark_stone else if (p.kind == .kiln) amber else teal);
-        const g = (game.footprint(p) orelse return);
-        if (!p.built()) return;
+    fn building(s: *Scene, p: game.Pad, g: game.Circle, warm: bool, reel: f32) void {
         s.shadow(g.pos, g.radius + 0.35);
         // New buildings and upgrades pop in with a wobble.
         const pop = 1 + 0.35 * @exp(-p.age * 5) * @cos(p.age * 16);
@@ -555,11 +555,12 @@ pub const Scene = struct {
     }
 
     fn depot(s: *Scene, w: *const game.World) void {
-        if (!s.visible(game.drop_pos)) return;
         if (w.levelOf(.warehouse) == 0) return;
-        s.tile(game.drop_pos, snow);
+        if (s.visible(game.drop_pos)) s.tile(game.drop_pos, snow);
         for ([_]game.Item{ .log, .rock, .root, .plank, .block }) |r| {
-            const root = place(game.pilePos(r), 0);
+            const pos = game.pilePos(r);
+            if (!s.visible(pos)) continue;
+            const root = place(pos, 0);
             s.part(root, .box, .{ 0, 0.1, 0 }, .{ 2.9, 0.2, 2.6 }, pale_wood);
             for ([_]f32{ -1.45, 1.45 }) |x| s.part(root, .box, .{ x, 0.4, 0 }, .{ 0.16, 0.8, 2.6 }, wood);
             s.stack(root, r, @min(27, (w.stock.get(r) + 1) / 2));
@@ -597,7 +598,7 @@ pub const Scene = struct {
         } else s.item(bench, .block, .{ 0, 1.2, -0.75 }, 1.2);
         if (st.running) s.burst(bench, 1.1, @mod(s.time * 2.2, 1), itemColor(st.makes), 5);
         // A pulsing ring calls for someone to work the bench.
-        if (level > 1 or st.running or !st.canWork()) return;
+        if (level > 1 or st.running or !st.canWork(1)) return;
         const wide = 1.9 + 0.25 * @sin(s.time * 5);
         s.full(bench, .tube, .{ 0, 0.04, 0.15 }, .{ 0, 0, 0 }, .{ wide, 0.02, wide }, rl.fade(amber, 0.7), .flat);
     }

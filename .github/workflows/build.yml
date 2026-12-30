@@ -41,6 +41,16 @@ jobs:
         if: runner.os == 'Linux'
         run: zig build -Doptimize=fast -Dcpu=baseline
 
+      - name: Check the game's glibc requirement
+        if: runner.os == 'Linux'
+        run: |
+          versions=$(readelf --version-info --wide zig-out/bin/big-kiln)
+          required=$(grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' <<< "$versions" | cut -d_ -f2 | sort -V | tail -n1)
+          if [[ $(printf '%s\n' "$required" 2.36 | sort -V | tail -n1) != 2.36 ]]; then
+            echo "Big Kiln requires glibc $required; README promises 2.36"
+            exit 1
+          fi
+
       - name: Build for Windows
         if: runner.os == 'Windows'
         run: zig build -Doptimize=fast -Dtarget=x86_64-windows

@@ -27,7 +27,7 @@ pub fn main() !void {
     var tick: f32 = 0;
     var camera_pos = world.player.pos;
     var zoom: f32 = 33;
-    const step: f32 = 1.0 / 60.0;
+    const step = game.simulation_step;
 
     while (!rl.windowShouldClose()) {
         const dt = @min(0.1, rl.getFrameTime());
@@ -88,7 +88,7 @@ pub fn main() !void {
         defer rl.endDrawing();
         rl.clearBackground(scene.ink);
         art.draw(&world, camera, time);
-        overlay.draw(&world, camera, mode, time);
+        overlay.draw(&world, camera, mode, time, sounds.ready);
     }
 }
 

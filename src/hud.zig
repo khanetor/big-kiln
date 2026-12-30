@@ -29,7 +29,7 @@ pub const Hud = struct {
         rl.unloadFont(h.font);
     }
 
-    pub fn draw(h: Hud, w: *const game.World, camera: rl.Camera3D, mode: Mode, time: f32) void {
+    pub fn draw(h: Hud, w: *const game.World, camera: rl.Camera3D, mode: Mode, time: f32, audio_ready: bool) void {
         const sw: f32 = @floatFromInt(rl.getScreenWidth());
         const sh: f32 = @floatFromInt(rl.getScreenHeight());
         weather(sw, sh, time, w.darkness(), w.fury(), w.storm);
@@ -37,14 +37,15 @@ pub const Hud = struct {
             frost(w, sw, sh);
             h.labels(w, camera, sw, sh);
             h.overhead(w, camera, time);
-            h.pointer(w, camera, sw, sh, time);
+            const objective = w.objective();
+            pointer(objective.pos, w.player.pos, camera, sw, sh, time);
             h.dayCard(w);
             h.stores(w, sw, time);
             h.kilnCard(w, sw);
-            h.hint(w, sw, sh);
+            h.hint(w, objective.text, sw, sh, audio_ready);
             h.alerts(w, sw, time);
         }
-        if (mode != .play) h.dialog(w, mode, sw, sh) else if (w.dilemma) |d| h.council(d, sw, sh);
+        if (mode != .play) h.dialog(w, mode, sw, sh, audio_ready) else if (w.dilemma) |d| h.council(d, sw, sh);
     }
 
     fn dayCard(h: Hud, w: *const game.World) void {
@@ -164,13 +165,13 @@ pub const Hud = struct {
         }, sw / 2, 116, 21, if (bad) danger else art.teal, .center);
     }
 
-    fn hint(h: Hud, w: *const game.World, sw: f32, sh: f32) void {
+    fn hint(h: Hud, w: *const game.World, objective_text: [:0]const u8, sw: f32, sh: f32, audio_ready: bool) void {
         const fainted = w.fainted > 0;
-        const message = if (fainted) "You passed out in the cold and lost your load" else w.objective().text;
+        const message = if (fainted) "You passed out in the cold and lost your load" else objective_text;
         const wide = @max(390, h.width(message, 21) + 48);
         card(sw / 2 - wide / 2, sh - 78, wide, 62);
         h.text(message, sw / 2, sh - 68, 21, if (fainted) danger else art.snow, .center);
-        h.text("Move WASD     Pause P     Sound M     Fullscreen F", sw / 2, sh - 41, 14, quiet, .center);
+        h.text(if (audio_ready) "Move WASD     Pause P     Sound M     Fullscreen F" else "Move WASD     Pause P     Audio unavailable     Fullscreen F", sw / 2, sh - 41, 14, quiet, .center);
     }
 
     /// Load and warmth right above the player, where you are already looking.
@@ -191,10 +192,8 @@ pub const Hud = struct {
         if (is_full) h.text("FULL!", at.x, y - 31, 26 + 4 * @sin(time * 9), art.amber, .center);
     }
 
-    fn pointer(h: Hud, w: *const game.World, camera: rl.Camera3D, sw: f32, sh: f32, time: f32) void {
-        _ = h;
-        const goal = w.objective().pos;
-        if (goal.dist(w.player.pos) < 1.5) return;
+    fn pointer(goal: game.Vec2, player_pos: game.Vec2, camera: rl.Camera3D, sw: f32, sh: f32, time: f32) void {
+        if (goal.dist(player_pos) < 1.5) return;
         const target = project(goal, 3.4, camera);
         const pin: V = .{ .x = std.math.clamp(target.x, 40, sw - 40), .y = std.math.clamp(target.y, 200, sh - 110) };
         const offscreen = pin.distance(target) > 2;
@@ -299,7 +298,7 @@ pub const Hud = struct {
         h.text("Press 1 or 2. Your choice lasts for this run.", x, y + 106, 17, quiet, .center);
     }
 
-    fn dialog(h: Hud, w: *const game.World, mode: Mode, sw: f32, sh: f32) void {
+    fn dialog(h: Hud, w: *const game.World, mode: Mode, sw: f32, sh: f32, audio_ready: bool) void {
         rl.drawRectangleV(.{ .x = 0, .y = 0 }, .{ .x = sw, .y = sh }, rl.fade(art.ink, 0.55));
         const x = sw / 2;
         const y = sh / 2;
@@ -331,7 +330,7 @@ pub const Hud = struct {
             "Folk need heat, soup every night, and a bed.",
             "Blizzards are coming. Survive the last one to win.",
         }, 0..) |tip, i| h.text(tip, x, y - 78 + @as(f32, @floatFromInt(i)) * 33, 21, art.snow, .center);
-        if (!end) h.text("WASD move     Wheel zoom     P pause     M sound     F fullscreen", x, y + 72, 17, quiet, .center);
+        if (!end) h.text(if (audio_ready) "WASD move     Wheel zoom     P pause     M sound     F fullscreen" else "WASD move     Wheel zoom     P pause     Audio unavailable     F fullscreen", x, y + 72, 17, quiet, .center);
         h.text(if (mode == .intro) "ENTER to start" else if (mode == .pause) "ENTER to resume     Q to quit" else if (won) "ENTER to keep going     R for a new map" else "ENTER to choose a new map", x, y + 122, 27, art.teal, .center);
     }
 

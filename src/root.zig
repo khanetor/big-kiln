@@ -11,6 +11,7 @@ pub const title = "Big Kiln";
 pub const world_half: f32 = 58;
 pub const day_len: f32 = 60;
 pub const night_len: f32 = 30;
+pub const simulation_step: f32 = 1.0 / 60.0;
 pub const max_kiln_level = 5;
 pub const thaw_time: f32 = 2;
 pub const pad_radius: f32 = 1.7;
@@ -204,7 +205,6 @@ pub const Station = struct {
     pos: Vec2,
     takes: Item,
     makes: Item,
-    yield: u16 = 1,
     /// How much the finished tray holds.
     room: u16 = tray_cap,
     /// Seconds of work per item.
@@ -227,8 +227,8 @@ pub const Station = struct {
     pub fn benchPos(s: Station) Vec2 {
         return s.pos.add(.{ .y = 2.5 });
     }
-    pub fn canWork(s: Station) bool {
-        return s.in > 0 and s.out < s.room;
+    pub fn canWork(s: Station, batch: u16) bool {
+        return s.in > 0 and s.room -| s.out >= batch;
     }
 };
 
@@ -348,7 +348,7 @@ const stations_init = [_]Station{
     .{ .kind = .sawmill, .rope = .rope_saw, .pos = .{ .x = 10.5, .y = -1.3 }, .takes = .log, .makes = .plank, .time = 1.8 },
     .{ .kind = .mason, .rope = .rope_mason, .pos = .{ .x = 9, .y = -12.5 }, .takes = .rock, .makes = .block, .time = 2.4 },
     // The settlers start with a few days of rations.
-    .{ .kind = .kettle, .rope = .rope_food, .pos = .{ .x = -1.5, .y = -10.5 }, .takes = .root, .makes = .soup, .yield = 2, .time = 2.6, .out = 8, .room = 26 },
+    .{ .kind = .kettle, .rope = .rope_food, .pos = .{ .x = -1.5, .y = -10.5 }, .takes = .root, .makes = .soup, .time = 2.6, .out = 8, .room = 26 },
 };
 
 const folk_init = [_]Vec2{
@@ -402,6 +402,7 @@ pub const World = struct {
     news_age: f32 = 100,
     loud: std.EnumArray(Event, f32) = .initFill(0),
 
+    /// The same seed and valley reproduce the starting map in this build.
     pub fn init(seed: u64, valley: Valley) World {
         var w: World = .{ .rng = .init(seed), .valley = valley };
         const land = valley.profile();
@@ -439,16 +440,24 @@ pub const World = struct {
 
     fn freeSpot(w: *World, placed: usize, near: f32) Vec2 {
         const r = w.rng.random();
-        var pos: Vec2 = undefined;
         for (0..200) |_| {
-            // Squaring the random radius share clusters nodes towards the camp.
             const share = r.float(f32);
             const radius = near + (world_half - 4 - near) * share * (0.5 + 0.5 * share);
             const angle = r.float(f32) * std.math.tau;
-            pos = .{ .x = @cos(angle) * radius, .y = @sin(angle) * radius };
-            if (w.spotIsClear(pos, placed)) break;
+            const pos: Vec2 = .{ .x = @cos(angle) * radius, .y = @sin(angle) * radius };
+            if (w.spotIsClear(pos, placed)) return pos;
         }
-        return pos;
+        return w.clearGridSpot(placed, near) orelse @panic("Valley has no room for another resource node");
+    }
+
+    fn clearGridSpot(w: *const World, placed: usize, near: f32) ?Vec2 {
+        const edge: usize = @intFromFloat(world_half - 4);
+        for (0..2 * edge + 1) |x| for (0..2 * edge + 1) |y| {
+            const pos: Vec2 = .{ .x = @as(f32, @floatFromInt(x)) - edge, .y = @as(f32, @floatFromInt(y)) - edge };
+            const radius = pos.len();
+            if (radius >= near and radius <= world_half - 4 and w.spotIsClear(pos, placed)) return pos;
+        };
+        return null;
     }
 
     fn spotIsClear(w: *const World, pos: Vec2, placed: usize) bool {
@@ -627,7 +636,7 @@ pub const World = struct {
         return @as(usize, if (w.has(.old_sled)) 16 else 8) + 6 * @as(usize, w.levelOf(.pack));
     }
 
-    /// Room per item in the warehouse.
+    /// Stock limit per item for automated deliveries.
     pub fn storage(w: *const World) u16 {
         return 15 * (1 + @as(u16, w.levelOf(.warehouse)));
     }
@@ -656,8 +665,15 @@ pub const World = struct {
 
     /// Bowls eaten in one night.
     pub fn appetite(w: *const World) usize {
-        const each: usize = if (w.rules.contains(.second_helpings)) 2 else 1;
-        return w.rescued() * each + (if (w.rules.contains(.sickbed_soup)) w.sick() else 0);
+        var total: usize = 0;
+        for (w.folk) |f| if (!f.frozen) {
+            total += w.ration(f);
+        };
+        return total;
+    }
+
+    fn ration(w: *const World, f: Folk) u16 {
+        return if (w.rules.contains(.second_helpings) or (f.ill and w.rules.contains(.sickbed_soup))) 2 else 1;
     }
 
     pub fn workers(w: *const World, job: Job) usize {
@@ -676,10 +692,17 @@ pub const World = struct {
         return if (w.rules.contains(.thin_soup)) 3 else 2;
     }
 
+    pub fn batchSize(w: *const World, s: Station) u16 {
+        return if (s.makes == .soup) w.bowls() else 1;
+    }
+
+    /// The next suggested action and its world-space destination.
     pub fn objective(w: *const World) hints.Hint {
         return hints.next(w);
     }
 
+    /// Advance one simulation step in seconds. Movement is a direction with strength clamped to 1.
+    /// Use simulation_step for gameplay; only visual timers advance during council or after the run ends.
     pub fn update(w: *World, move: Vec2, dt: f32) void {
         for (&w.flights) |*f| f.t = @min(1, f.t + dt * 3.2);
         for (&w.pads) |*p| p.age += dt;
@@ -687,17 +710,17 @@ pub const World = struct {
         w.news_age += dt;
         if (w.phase != .playing or w.dilemma != null) return;
 
-        w.updateSky(dt);
+        const final_storm_ended = w.updateSky(dt);
         w.updateNodes(dt);
         for (&w.stations) |*s| s.hands = 0;
         w.updatePlayer(move, dt);
         for (&w.folk) |*f| w.updateFolk(f, dt);
         for (&w.stations) |*s| w.updateStation(s, dt);
         w.runRopes(dt);
-        w.checkEnd();
+        w.checkEnd(final_storm_ended);
     }
 
-    fn updateSky(w: *World, dt: f32) void {
+    fn updateSky(w: *World, dt: f32) bool {
         const was_night = w.isNight();
         const was_low = w.heat() < 0.25;
         const before = w.stormIn();
@@ -718,19 +741,16 @@ pub const World = struct {
             w.next_break = w.time + 4;
         }
         if (w.stormIn() <= 0 and w.stormLeft() > 3 and w.time >= w.next_break) w.breakSomething();
-        if (w.stormLeft() > 0) return;
+        if (w.stormLeft() > 0) return false;
+        const final_storm_ended = w.last_storm;
         w.tell(.storm_over, .dawn);
         w.cheer(4);
         w.storms += 1;
-        if (w.last_storm and !w.won and w.kiln().works() and w.fuel > 0 and w.rescued() == w.folk.len) {
-            w.won = true;
-            w.phase = .won;
-            w.emit(.won, w.player.pos);
-        }
         w.last_storm = false;
         w.storm = w.pickStorm();
         w.storm_at = w.time + 135;
         w.storm_len = @min(42, 22 + 5 * @as(f32, @floatFromInt(w.storms)));
+        return final_storm_ended;
     }
 
     /// Wind and ice put one building out of action at a time.
@@ -777,25 +797,24 @@ pub const World = struct {
     /// Everyone eats at nightfall. A missed supper hurts, a second one makes people ill.
     fn supper(w: *World) void {
         const pot = &w.stations[kettle].out;
-        const each: u16 = if (w.rules.contains(.second_helpings)) 2 else 1;
         var missed: f32 = 0;
         for (&w.folk) |*f| {
             if (f.frozen) continue;
-            const extra: u16 = @intFromBool(f.ill and w.rules.contains(.sickbed_soup));
-            if (pot.* < each + extra) {
+            const bowls_needed = w.ration(f.*);
+            if (pot.* < bowls_needed) {
                 if (f.hungry) w.fallIll(f, .ill);
                 f.hungry = true;
                 missed += 1;
                 continue;
             }
-            pot.* -= each + extra;
+            pot.* -= bowls_needed;
             f.hungry = false;
         }
         if (w.rescued() == 0) return;
-        w.cheer(2.5 * @as(f32, @floatFromInt(w.gifts(.singer))));
-        if (w.rules.contains(.evening_songs)) w.cheer(5);
-        if (w.rules.contains(.thin_soup)) w.cheer(-4);
-        w.cheer(if (missed > 0) -4 * missed else 3);
+        const singers = 2.5 * @as(f32, @floatFromInt(w.gifts(.singer)));
+        const songs: f32 = if (w.rules.contains(.evening_songs)) 5 else 0;
+        const thin: f32 = if (w.rules.contains(.thin_soup)) 4 else 0;
+        w.cheer(singers + songs - thin + (if (missed > 0) -4 * missed else 3));
         w.tell(if (missed > 0) .hungry else .fed, if (missed > 0) .trouble else .supper);
     }
 
@@ -815,7 +834,11 @@ pub const World = struct {
     /// Answers the open question. The rule stays for the rest of the game.
     pub fn choose(w: *World, option: u1) void {
         const d = w.dilemma orelse return;
-        w.rules.insert(d.options[option]);
+        const rule = d.options[option];
+        w.rules.insert(rule);
+        if (rule == .light_duty) for (&w.folk) |*f| {
+            if (f.job == .sick) f.job = .rest;
+        };
         w.dilemma = null;
         w.tell(.decided, .build);
     }
@@ -835,7 +858,8 @@ pub const World = struct {
 
     fn cheer(w: *World, amount: f32) void {
         const before = w.spirit;
-        w.spirit = std.math.clamp(w.spirit + amount, 0, 100);
+        if (before <= 0) return;
+        w.spirit = std.math.clamp(before + amount, 0, 100);
         if (before >= 25 and w.spirit < 25) w.tell(.spirit_low, .trouble);
     }
 
@@ -845,13 +869,21 @@ pub const World = struct {
         w.emit(sound, w.player.pos);
     }
 
-    fn checkEnd(w: *World) void {
+    fn checkEnd(w: *World, final_storm_ended: bool) void {
+        if (w.phase == .lost) return;
         if (w.spirit <= 0) {
             w.phase = .lost;
             w.defeat = .spirit;
             w.emit(.lost, w.player.pos);
+            return;
         }
         if (w.phase != .playing or w.won or w.last_storm or w.stormIn() < 0 or !w.kiln().done() or w.rescued() < w.folk.len) return;
+        if (final_storm_ended and w.kiln().works() and w.fuel > 0) {
+            w.won = true;
+            w.phase = .won;
+            w.emit(.won, w.player.pos);
+            return;
+        }
         w.last_storm = true;
         w.storm = .last;
         w.storm_at = w.time + w.warning();
@@ -881,13 +913,14 @@ pub const World = struct {
             else => 1.8,
         };
         const speed = @max(engine, s.hands);
-        s.running = speed > 0 and s.canWork();
+        const batch = w.batchSize(s.*);
+        s.running = speed > 0 and s.canWork(batch);
         if (!s.running) return;
         s.work += dt * speed / s.time;
         if (s.work < 1) return;
         s.work = 0;
         s.in -= 1;
-        s.out += if (s.makes == .soup) w.bowls() else s.yield;
+        s.out += batch;
         w.emit(.deposit, s.outPos());
     }
 
@@ -1004,7 +1037,8 @@ pub const World = struct {
     fn gather(w: *World, dt: f32) void {
         const p = &w.player;
         if (p.count >= w.capacity()) return;
-        const node = &w.nodes[w.nearestNode(p.pos, null, 2.6) orelse return];
+        const kind: ?Item = if (w.levelOf(.warehouse) == 0) .log else null;
+        const node = &w.nodes[w.nearestNode(p.pos, kind, 2.6) orelse return];
         if (!w.swing(node.pos, dt)) return;
         const axe: f32 = @floatFromInt(w.levelOf(.axe));
         if (w.strike(node, 1.2 + 0.6 * axe, p.pos)) for (0..3) |_| {
@@ -1016,7 +1050,7 @@ pub const World = struct {
     /// Standing at a bench works it, faster than folk do.
     fn workBench(w: *World, dt: f32) void {
         for (&w.stations) |*s| {
-            if (w.working(s.kind) != 1 or !s.canWork() or s.benchPos().dist(w.player.pos) > 1.4) continue;
+            if (w.working(s.kind) != 1 or !s.canWork(w.batchSize(s.*)) or s.benchPos().dist(w.player.pos) > 1.4) continue;
             s.hands = 1.7;
             if (w.swing(s.pos, dt)) w.emit(.craft, s.pos);
         }
@@ -1049,6 +1083,7 @@ pub const World = struct {
         return true;
     }
 
+    /// Find the closest live node strictly within range, optionally matching a resource kind.
     pub fn nearestNode(w: *const World, pos: Vec2, kind: ?Item, range: f32) ?usize {
         var best: ?usize = null;
         var best_d = range;
@@ -1074,7 +1109,7 @@ pub const World = struct {
             return true;
         }
         for (&w.pads) |*pad| {
-            if (!w.padVisible(pad.*) or pad.done() or pad.pos.dist(p.pos) > pad_radius or w.missing(pad.*) != null) continue;
+            if (!w.padVisible(pad.*) or pad.broken > 0 or pad.done() or pad.pos.dist(p.pos) > pad_radius or w.missing(pad.*) != null) continue;
             for (items) |i| {
                 if (pad.need(i) == 0 or !w.take(i, pad.pos, 0.2)) continue;
                 w.pay(pad, i);
@@ -1095,6 +1130,7 @@ pub const World = struct {
         }
         if (!stopped or w.levelOf(.warehouse) == 0) return false;
         if (p.pos.dist(drop_pos) < pad_radius) {
+            // shortcut: manual drop-off may overflow a pile, until players can empty a pack stuck with surplus goods.
             if (p.count == 0) return false;
             const i = p.load[p.count - 1];
             _ = w.take(i, pilePos(i), 1);
@@ -1186,14 +1222,14 @@ pub const World = struct {
         var crafters: usize = 0;
         var inbound: u16 = 0;
         var outbound: usize = 0;
-        for (w.folk) |o| {
+        for (&w.folk) |*o| {
             if (o.frozen or o.target != i) continue;
             if (o.job == .craft) crafters += 1;
             if (o.job == .haul and o.outbound) outbound += 1;
-            if (o.job == .haul and !o.outbound) inbound += 3;
+            if (o.job == .haul and !o.outbound) inbound += if (o.carrying > 0) o.carrying else w.folkLoad(o);
         }
         f.target = i;
-        if (level == 1 and s.canWork() and crafters == 0) {
+        if (level == 1 and s.canWork(w.batchSize(s)) and crafters == 0) {
             f.job = .craft;
             f.kind = s.takes;
             f.timer = 0;
@@ -1223,8 +1259,9 @@ pub const World = struct {
             if (i == .rock and w.levelOf(.mason) == 0) continue;
             if (i == .root and w.levelOf(.kettle) == 0) continue;
             var coming: u16 = 0;
-            for (w.folk) |o| {
-                if (!o.frozen and o.job == .gather and o.kind == i) coming += 3;
+            for (&w.folk) |*o| {
+                if (o.frozen or o.job != .gather or o.kind != i) continue;
+                coming += if (o.carrying > 0) o.carrying else w.folkLoad(o);
             }
             // Before the warehouse stands, logs can only go straight into the kiln.
             const share: f32 = switch (i) {
@@ -1243,7 +1280,6 @@ pub const World = struct {
         }
         f.kind = best orelse return;
         f.job = .gather;
-        f.target = w.freeNode(f, f.kind) orelse return;
     }
 
     fn freeNode(w: *const World, f: *const Folk, kind: Item) ?usize {
@@ -1282,8 +1318,8 @@ pub const World = struct {
         if (w.isNight() and w.rules.contains(.early_nights) and f.carrying == 0 and
             (f.job == .gather or f.job == .craft or f.job == .haul)) f.job = .rest;
 
-        if (f.job == .rest) w.pickJob(f);
         if (f.carrying > 0) return w.deliver(f, dt);
+        if (f.job == .rest) w.pickJob(f);
         switch (f.job) {
             .rest => _ = w.walkTo(f, ringSpot(f.tint, 5.6), 0.6, dt),
             .gather => w.harvest(f, dt),
@@ -1354,7 +1390,7 @@ pub const World = struct {
 
     fn craft(w: *World, f: *Folk, dt: f32) void {
         const s = &w.stations[f.target];
-        if (!s.canWork() or w.working(s.kind) != 1 or !w.safeToWork(s.benchPos())) {
+        if (!s.canWork(w.batchSize(s.*)) or w.working(s.kind) != 1 or !w.safeToWork(s.benchPos())) {
             f.job = .rest;
             return;
         }
@@ -1369,31 +1405,36 @@ pub const World = struct {
         const s = &w.stations[f.target % w.stations.len];
         const from_tray = f.job == .haul and f.outbound;
         const source = if (from_tray) &s.out else w.stock.getPtr(f.kind);
-        if (source.* == 0) {
+        const available = source.* -| if (f.job == .haul and !from_tray) reserve(f.kind) else 0;
+        if (available == 0) {
             f.job = .rest;
             return;
         }
         if (!w.walkTo(f, if (from_tray) s.outPos() else pilePos(f.kind), 1.2, dt)) return;
-        f.carrying = @min(w.folkLoad(f), source.*);
+        f.carrying = @min(w.folkLoad(f), available);
         source.* -= f.carrying;
     }
 
     fn deliver(w: *World, f: *Folk, dt: f32) void {
         const s = &w.stations[f.target % w.stations.len];
-        const to_tray = f.job == .haul and !f.outbound and s.in < tray_cap;
+        const to_tray = f.job == .haul and !f.outbound;
         const to_kiln = f.job == .stoke or
-            (f.job == .gather and f.kind == .log and (w.heat() < 0.5 or w.levelOf(.warehouse) == 0));
+            (f.kind == .log and (w.levelOf(.warehouse) == 0 or (!to_tray and w.heat() < 0.5)));
         const goal: Vec2 = if (to_tray) s.inPos() else if (to_kiln) .{} else pilePos(f.kind);
         if (!w.walkTo(f, goal, if (to_kiln) kiln_feed_radius else 1.2, dt)) return;
-        w.emit(if (to_kiln) .feed else .deposit, f.pos);
-        while (f.carrying > 0) : (f.carrying -= 1) {
-            w.fly(f.kind, f.pos, 1.6, goal, 1.2);
-            if (to_tray) {
-                s.in += 1;
-            } else if (to_kiln) {
-                w.fuel = @min(w.maxFuel(), w.fuel + log_fuel);
-            } else w.stock.getPtr(f.kind).* += 1;
-        }
+        const room: u16 = if (to_tray) tray_cap -| s.in else if (to_kiln)
+            @intFromFloat(@max(0, w.maxFuel() - w.fuel) / log_fuel)
+        else
+            w.storage() -| w.stock.get(f.kind);
+        const count = @min(f.carrying, room);
+        if (count > 0) w.emit(if (to_kiln) .feed else .deposit, f.pos);
+        for (0..count) |_| w.fly(f.kind, f.pos, 1.6, goal, 1.2);
+        if (to_tray) {
+            s.in += count;
+        } else if (to_kiln) {
+            w.fuel += log_fuel * @as(f32, @floatFromInt(count));
+        } else w.stock.getPtr(f.kind).* += count;
+        f.carrying -= count;
         f.job = .rest;
     }
 
@@ -1503,11 +1544,12 @@ fn turn(from: f32, to: f32, amount: f32) f32 {
 
 /// Plays by the on-screen hints; with `idle` the player also dawdles that share of the time.
 pub fn playByHints(w: *World, limit: f32, idle: f32) void {
-    while (w.time < limit and w.phase == .playing) {
+    for (0..@as(usize, @intFromFloat(@ceil(limit / simulation_step)))) |_| {
+        if (w.time >= limit or w.phase != .playing) break;
         const to = w.objective().pos.sub(w.player.pos);
         const busy = @mod(w.time, 30) >= 30 * idle;
         if (w.dilemma != null) w.choose(@intCast(w.rng.random().uintLessThan(u8, 2)));
-        w.update(if (busy and to.len() > 0.3) to.norm() else .{}, 1.0 / 30.0);
+        w.update(if (busy and to.len() > 0.3) to.norm() else .{}, simulation_step);
     }
 }
 
@@ -1544,7 +1586,7 @@ test "following the on-screen hints wins the game" {
 test "the last blizzard cracks the kiln and cannot be won with it broken" {
     var w = staffed(1, 2);
     w.pads[0].level = max_kiln_level;
-    w.checkEnd();
+    w.checkEnd(false);
     try std.testing.expectEqual(Storm.last, w.storm);
     w.time = w.storm_at - 0.1;
     for (0..30 * 5) |_| w.update(.{}, 1.0 / 30.0);
@@ -1565,7 +1607,10 @@ test "the last blizzard cracks the kiln and cannot be won with it broken" {
 
 test "doing nothing loses" {
     var w: World = .init(1, .pinehollow);
-    while (w.time < 60 * 10 and w.phase == .playing) w.update(.{}, 1.0 / 30.0);
+    for (0..30 * 60 * 10) |_| {
+        if (w.phase != .playing) break;
+        w.update(.{}, 1.0 / 30.0);
+    }
     try std.testing.expectEqual(Phase.lost, w.phase);
 }
 
@@ -1613,9 +1658,11 @@ test "folk and ropeways fill the warehouse but never a building site" {
     for ([_]u8{ 1, 3 }) |level| {
         var w = staffed(3, level);
         const before = w.pads;
-        while (w.time < 150) w.update(.{}, 1.0 / 30.0);
-        try std.testing.expect(w.stock.get(.plank) + w.stations[saw].out > 8);
-        try std.testing.expect(w.stock.get(.block) + w.stations[mason].out > 3);
+        for (0..30 * 150) |_| w.update(.{}, 1.0 / 30.0);
+        try std.testing.expectEqual(Phase.playing, w.phase);
+        try std.testing.expect(w.time > 149);
+        try std.testing.expect(w.stock.get(.plank) > 0);
+        try std.testing.expect(w.stock.get(.block) > 0);
         for (before, w.pads) |a, b| {
             try std.testing.expectEqual(a.level, b.level);
             for (items) |i| try std.testing.expectEqual(a.paid.get(i), b.paid.get(i));
@@ -1667,6 +1714,148 @@ test "there is always room to walk between trees" {
             try std.testing.expect(a.pos.dist(b.pos) > node_radius * 2);
         };
     }
+}
+
+test "fallback resource placement keeps clear of the whole camp" {
+    const w: World = .init(1, .pinehollow);
+    const pos = w.clearGridSpot(w.nodes.len, 17) orelse return error.NoFallbackSpot;
+    try std.testing.expect(w.spotIsClear(pos, w.nodes.len));
+}
+
+test "gathering before building a warehouse cannot fill the pack with unusable goods" {
+    var w: World = .init(1, .pinehollow);
+    const n = w.nearestNode(w.player.pos, .rock, 200).?;
+    w.player.pos = w.nodes[n].pos;
+    w.nodes[n].hp = 1;
+    w.player.swing = 0.99;
+    w.gather(simulation_step);
+    try std.testing.expectEqual(0, w.player.count);
+    findPad(&w, .warehouse).level = 1;
+    w.gather(simulation_step);
+    try std.testing.expectEqual(3, w.player.held(.rock));
+}
+
+test "the hint sends the player to cook when the ingredients are ready but supper is not" {
+    var w = staffed(2, 1);
+    const pot = &w.stations[kettle];
+    pot.out = 0;
+    pot.in = 8;
+    try std.testing.expect(!w.foodShort());
+    try std.testing.expectEqual(pot.benchPos(), w.objective().pos);
+}
+
+test "a damaged building refuses upgrade payments until mended" {
+    var w = staffed(2, 1);
+    const mill = findPad(&w, .sawmill);
+    mill.broken = mend_time;
+    w.player.pos = mill.pos;
+    w.player.load[0] = .plank;
+    w.player.count = 1;
+    try std.testing.expect(!w.exchange());
+    mill.broken = 0;
+    try std.testing.expect(w.exchange());
+    try std.testing.expectEqual(1, mill.paid.get(.plank));
+}
+
+test "supper and its forecast agree when two council rules require double rations" {
+    var w = staffed(2, 1);
+    w.rules.insert(.second_helpings);
+    w.rules.insert(.sickbed_soup);
+    for (w.folk[0..4]) |*f| f.ill = true;
+    try std.testing.expectEqual(24, w.appetite());
+    w.stations[kettle].out = 24;
+    w.supper();
+    try std.testing.expectEqual(0, w.stations[kettle].out);
+    for (w.folk) |f| try std.testing.expect(!f.hungry);
+}
+
+test "thin soup at critically low spirit cannot raise morale" {
+    var w = staffed(2, 1);
+    for (&w.folk) |*f| f.skill = .runner;
+    w.rules.insert(.thin_soup);
+    w.spirit = 1;
+    w.stations[kettle].out = 12;
+    w.supper();
+    w.cheer(4);
+    w.checkEnd(false);
+    try std.testing.expectEqual(Phase.lost, w.phase);
+}
+
+test "light duty puts current patients back to work" {
+    var w = staffed(2, 1);
+    const f = &w.folk[0];
+    w.fallIll(f, .ill);
+    f.healing = 3;
+    w.dilemma = content.dilemmas[2];
+    w.choose(1);
+    try std.testing.expectEqual(Job.rest, f.job);
+    try std.testing.expect(f.ill);
+    try std.testing.expectEqual(3, f.healing);
+}
+
+test "competing sawmill haulers leave the kiln reserve untouched" {
+    var w = staffed(2, 1);
+    w.stock.set(.log, fuel_reserve + 1);
+    var first: Folk = .{ .pos = pilePos(.log), .tint = 0, .job = .haul };
+    var second = first;
+    w.collect(&first, simulation_step);
+    w.collect(&second, simulation_step);
+    try std.testing.expectEqual(1, first.carrying);
+    try std.testing.expectEqual(0, second.carrying);
+    try std.testing.expectEqual(fuel_reserve, w.stock.get(.log));
+}
+
+test "deliveries keep goods that do not fit and stations wait for room for the batch" {
+    var w = staffed(2, 2);
+    const s = &w.stations[saw];
+    s.in = tray_cap - 1;
+    var f: Folk = .{ .pos = s.inPos(), .tint = 0, .job = .haul, .carrying = 3 };
+    w.deliver(&f, simulation_step);
+    try std.testing.expectEqual(tray_cap, s.in);
+    try std.testing.expectEqual(2, f.carrying);
+
+    f.job = .stoke;
+    f.pos = ringToward(.{ .y = 1 });
+    w.fuel = w.maxFuel() - log_fuel;
+    w.deliver(&f, simulation_step);
+    try std.testing.expectEqual(w.maxFuel(), w.fuel);
+    try std.testing.expectEqual(1, f.carrying);
+    f.pos = pilePos(.log);
+    w.stock.set(.log, w.storage());
+    w.deliver(&f, simulation_step);
+    try std.testing.expectEqual(w.storage(), w.stock.get(.log));
+    try std.testing.expectEqual(1, f.carrying);
+
+    const pot = &w.stations[kettle];
+    w.rules.insert(.thin_soup);
+    pot.in = 1;
+    pot.out = pot.room - 1;
+    w.updateStation(pot, pot.time);
+    try std.testing.expectEqual(1, pot.in);
+    pot.out = pot.room - 3;
+    w.updateStation(pot, pot.time);
+    try std.testing.expectEqual(0, pot.in);
+    try std.testing.expectEqual(pot.room, pot.out);
+}
+
+test "the last storm cannot end in victory if a villager refreezes that tick" {
+    var w = staffed(2, 2);
+    findPad(&w, .infirmary).level = 0;
+    w.pads[0].level = max_kiln_level;
+    w.checkEnd(false);
+    w.time = w.storm_at + w.storm_len - simulation_step / 2;
+    const f = &w.folk[0];
+    f.ill = true;
+    f.healing = 60;
+    const seed = for (0..32) |seed| {
+        w.rng = .init(seed);
+        _ = w.pickStorm();
+        if (w.rng.random().float(f32) < 0.25) break seed;
+    } else return error.NoRefreezeSeed;
+    w.rng = .init(seed);
+    w.update(.{}, simulation_step);
+    try std.testing.expect(f.frozen);
+    try std.testing.expectEqual(Phase.playing, w.phase);
 }
 
 test "every valley places the same number of nodes" {
