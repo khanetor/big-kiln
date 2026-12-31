@@ -101,6 +101,8 @@ jobs:
           chmod +x appimagetool
           mkdir -p AppDir/usr/bin
           cp zig-out/bin/big-kiln AppDir/usr/bin/
+          # Debug info is over three quarters of the Linux binary.
+          strip AppDir/usr/bin/big-kiln
           ln -s usr/bin/big-kiln AppDir/AppRun
           cp packaging/big-kiln.desktop AppDir/
           cp packaging/icon.svg AppDir/big-kiln.svg

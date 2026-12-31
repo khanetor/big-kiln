@@ -26,7 +26,7 @@ Get the latest version from [Releases](https://github.com/khanetor/big-kiln/rele
   1. Dismiss the warning without moving the app to Trash.
   2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
   3. Next to the message about Big Kiln, click **Open Anyway** and confirm. The button goes away after about an hour; double-click the game again to bring it back.
-- **Linux:** Right-click the AppImage, open **Properties → Permissions**, and enable **Allow executing file as program** (wording varies by desktop). Then double-click it. If your system lacks FUSE, install it through your distro’s package manager first.
+- **Linux:** Right-click the AppImage, open **Properties → Permissions**, and enable **Allow executing file as program** (wording varies by desktop). Then double-click it. If your system lacks FUSE, install it through your distro’s package manager first, or run the game without it from a terminal: `./big-kiln-linux-x86_64.AppImage --appimage-extract-and-run`.
 
 ## Build and run
 
